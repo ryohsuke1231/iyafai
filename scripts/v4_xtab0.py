@@ -64,8 +64,8 @@ def sources():
 def cmd_model(a):
     import torch
     import torch.nn.functional as F
-    from shiki.v4.core import Core, CoreConfig
-    from shiki.v4.data import Mix
+    from iyafai.v4.core import Core, CoreConfig
+    from iyafai.v4.data import Mix
     torch.set_num_threads(a.threads)
     s = torch.load(a.ckpt, map_location="cpu", weights_only=False)
     cfg = CoreConfig(**{k: tuple(v) if isinstance(v, list) else v for k, v in s["cfg"].items()})

@@ -8,11 +8,11 @@ Modes (same core weights, trained jointly; eval on new people):
   memnet     memory-making net reads each document -> low-rank deltas (concatenated) -> question with deltas
 Eval extras: snapshot from one sequential read of all docs (seq), low-rank SVD compression of S (lr<r>).
 
-  PYTHONPATH=src .venv/bin/python -m shiki.v4.cart --out artifacts/v4/cart/run1 --minutes 120
+  PYTHONPATH=src .venv/bin/python -m iyafai.v4.cart --out artifacts/v4/cart/run1 --minutes 120
 """
 from __future__ import annotations
 
-SAVE_SEC = int(__import__("os").environ.get("SHIKI_SAVE_SEC", "300"))
+SAVE_SEC = int(__import__("os").environ.get("IYAFAI_SAVE_SEC", "300"))
 import argparse
 import json
 import math
@@ -474,7 +474,7 @@ def main():
         rng = random.Random(args.seed + step)
         print(f"resumed at step {step} ({elapsed/60:.1f} min)", flush=True)
     signal.signal(signal.SIGTERM, _on_term)
-    from shiki.softstart import ramp; ramp(DEV)                 # GPU load step from idle tripped the PSU
+    from iyafai.softstart import ramp; ramp(DEV)                 # GPU load step from idle tripped the PSU
     t0 = time.time() - elapsed
     warm = 200
     last_save = time.time()

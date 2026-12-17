@@ -1,7 +1,7 @@
 """Fused DeltaNet layer path (layers.USE_FUSED) vs the reference path: outputs, final state, conv carry, all grads.
 usage (rocm container): PYTHONPATH=src python3 scripts/amd/test_fused.py"""
 import time, torch
-import shiki.v4.layers as L
+import iyafai.v4.layers as L
 
 torch.manual_seed(0)
 dev = "cuda"

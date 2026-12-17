@@ -1,8 +1,8 @@
-"""Trainer for SHIKI on a byte corpus or the synthetic chain task.
+"""Trainer for iyafai on a byte corpus or the synthetic chain task.
 
-    python -m shiki.train --data artifacts/shiki --out artifacts/shiki/run1 \
+    python -m iyafai.train --data artifacts/iyafai --out artifacts/iyafai/run1 \
         --minutes 120 --threads 8
-    python -m shiki.train --task chain --out artifacts/shiki/chain_R --r-mean 4
+    python -m iyafai.train --task chain --out artifacts/iyafai/chain_R --r-mean 4
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .model import ShikiConfig, ShikiModel, count_params
+from .model import IyafaiConfig, IyafaiModel, count_params
 from .store import ValueStore
 from . import tasks
 
@@ -102,7 +102,7 @@ def halt_loss(model, logits, deep, tgt, mask=None):
     return tot / len(raw)
 
 
-def attach_memory(model: ShikiModel, path: str | None, seed: int = 0):
+def attach_memory(model: IyafaiModel, path: str | None, seed: int = 0):
     if model.mem is None:
         return None
     m = model.mem
@@ -111,9 +111,9 @@ def attach_memory(model: ShikiModel, path: str | None, seed: int = 0):
     return store
 
 
-def build(cfg: ShikiConfig, mem_path: str | None = None, arch: str = "shiki", plan_kw: dict | None = None):
-    if arch == "shiki":
-        model = ShikiModel(cfg)
+def build(cfg: IyafaiConfig, mem_path: str | None = None, arch: str = "iyafai", plan_kw: dict | None = None):
+    if arch == "iyafai":
+        model = IyafaiModel(cfg)
         return model, attach_memory(model, mem_path)
     from .plan import PlanModel
     model = PlanModel(cfg, mode=arch, **(plan_kw or {}))
@@ -121,7 +121,7 @@ def build(cfg: ShikiConfig, mem_path: str | None = None, arch: str = "shiki", pl
 
 
 @torch.no_grad()
-def eval_bytes(model: ShikiModel, data: ByteData, T: int, batches: int = 20, r: int | None = None,
+def eval_bytes(model: IyafaiModel, data: ByteData, T: int, batches: int = 20, r: int | None = None,
                seed: int = 123, dtype=torch.float16, tabs=None) -> float:
     model.eval()
     rng = np.random.default_rng(seed)
@@ -141,7 +141,7 @@ def answer_patches(m: torch.Tensor, P: int) -> list[int]:
     return torch.nonzero(m[:, P:].reshape(m.shape[0], -1, P).any(-1).any(0)).flatten().tolist()
 
 
-def eval_chain(model: ShikiModel, depths, rs, n: int = 400, seed: int = 7) -> dict:
+def eval_chain(model: IyafaiModel, depths, rs, n: int = 400, seed: int = 7) -> dict:
     model.eval()
     out = {}
     for d in depths:
@@ -195,7 +195,7 @@ def main():
     ap.add_argument("--compile", action="store_true", help="torch.compile every block (CUDA)")
     ap.add_argument("--opt", default="adamw", choices=["adamw", "muon"])
     ap.add_argument("--amp-dtype", default="fp16", choices=["fp16", "bf16"])
-    ap.add_argument("--arch", default="shiki", choices=["shiki", "refine", "energy", "hybrid"])
+    ap.add_argument("--arch", default="iyafai", choices=["iyafai", "refine", "energy", "hybrid"])
     ap.add_argument("--block", type=int, default=1, help="plan models: patches decided jointly")
     ap.add_argument("--plan-steps", type=int, default=4)
     ap.add_argument("--plan-layers", type=int, default=2)
@@ -210,7 +210,7 @@ def main():
     ap.add_argument("--replay-size", type=int, default=20000)
     ap.add_argument("--resume", action="store_true", help="continue from <out>/ckpt.pt incl. optimizer and clock")
     # config overrides
-    for k, v in ShikiConfig().to_dict().items():
+    for k, v in IyafaiConfig().to_dict().items():
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             ap.add_argument(f"--{k.replace('_', '-')}", type=type(v), default=None)
         elif isinstance(v, str):
@@ -227,10 +227,10 @@ def main():
         a.init = str(out / "ckpt.pt")
     if a.init:
         ck = torch.load(a.init, map_location="cpu", weights_only=False)
-        cfg = ShikiConfig(**ck["cfg"])
+        cfg = IyafaiConfig(**ck["cfg"])
     else:
         ck = None
-        cfg = ShikiConfig()
+        cfg = IyafaiConfig()
     for k in cfg.to_dict():
         v = getattr(a, k, None)
         if v is not None:

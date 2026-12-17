@@ -1,7 +1,7 @@
 # Revisiting how v4 uses the SSD (2026-12-14)
 
 Owner's request (2026-12-14): Think a bit more about how the current architecture (v4) uses the SSD. Up to several hundred GB of capacity may be used (not mandatory). Multiple proposals are fine.
-What was read: all documents in `docs/` (the v4 series, NEW_ARCH_PLAN, the SHIKI series, SSD.md, the key points of the older-generation CRE/SOMA), and `src/shiki/v4/memstore.py`.
+What was read: all documents in `docs/` (the v4 series, NEW_ARCH_PLAN, the iyafai series, SSD.md, the key points of the older-generation CRE/SOMA), and `src/iyafai/v4/memstore.py`.
 DeepSeek's opinion (tokenrouter, used only for generating proposals; not used as training data) is in §6.
 
 ---
@@ -34,7 +34,7 @@ DeepSeek's opinion (tokenrouter, used only for generating proposals; not used as
 | Item | Value | Source |
 |---|---|---|
 | SSD random reads (O_DIRECT, 32 parallel) | 16KB: 1.2GB/s, 128KB: 4.0GB/s, 1MB: 4.5GB/s | NEW_ARCH_PLAN §1 |
-| One patch of 32 rows from a cold 12.9GB table | 118–2,929 patches/s | SHIKI_REPORT E3 |
+| One patch of 32 rows from a cold 12.9GB table | 118–2,929 patches/s | IYAFAI_REPORT E3 |
 | Effective RAM bandwidth | About 35GB/s | K1 |
 | Free capacity | two partitions, 152GB + 87GB (about 240GB total) | 2026-12-14 `df` |
 | M500 | d=1536, 8 heads, 467 million parameters, ternary | V4_ARCHITECTURE §4.1 |
@@ -141,7 +141,7 @@ Strictly deduplicated version (discard segments in which 5% or more of the 16-to
 **Change**: From “memory of facts” to “saving the results of reading long material.”
 - Keeping the 400 bytes of facts from one document in a 0.6–7MB state does not pay off (as body text it is 400 bytes, and rereading takes less than 1 second).
 - On the other hand, rereading a 100,000-token repository takes about 100 TFLOP (several minutes on K6’s CPU). As a state, 7MB can be read in 2ms. **Buying rereading time with SSD capacity** is the true strength of snapshots.
-- Uses: the owner’s repositories and working folders, long manuals and specifications, conversation sessions (generalizing the current `bin/shiki4 chat --session`), and long documents for evaluating the main training run.
+- Uses: the owner’s repositories and working folders, long manuals and specifications, conversation sessions (generalizing the current `bin/iyafai4 chat --session`), and long documents for evaluating the main training run.
 - Size: 0.6–7MB each × several thousand = several GB to 30GB.
 
 **Per-topic state library (Wikipedia scale)**: The idea of holding states obtained by reading tens to hundreds of documents per topic, for 100,000 topics × about 1MB = 100GB, is on hold until we know how many facts fit in one state (the capacity curve). At present it already confuses two documents (binding remains unsolved), so it cannot be used as is. There is also a structural limit (pointed out by DeepSeek): because DeltaNet’s state is a linear associative memory, the number of pairs that one head can hold without interference is roughly the head dimension (192). With 8 heads per layer, that is around one thousand items, comparable to the number of facts in one Wikipedia article, and cannot hold an entire topic. Strengthening the core does not change this limit.

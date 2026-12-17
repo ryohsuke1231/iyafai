@@ -2,9 +2,9 @@
 usage (in the rocm container): PYTHONPATH=src python3 scripts/amd/bench.py [variant ...]
 variants: base b32 b64 compile adamw nockpt r1 prof"""
 import sys, time, torch, torch.nn.functional as F
-from shiki.v4.core import Core, CoreConfig, chunked_ce, fast_state
-from shiki.v4.lm import PRESETS
-from shiki.v4.optim import Combo
+from iyafai.v4.core import Core, CoreConfig, chunked_ce, fast_state
+from iyafai.v4.lm import PRESETS
+from iyafai.v4.optim import Combo
 
 dev = "cuda"
 import torch._dynamo as _dyn
@@ -32,7 +32,7 @@ def bench(name, B=16, accum=2, compile_=False, opt_name="muon", ckpt_ce=True, r=
     core = build(r, **arch)
     tab = None
     if pkm:
-        from shiki.v4.memlayer import MemTable
+        from iyafai.v4.memlayer import MemTable
         tab = MemTable(pkm[0], core.cfg.d, device=dev)
         core.attach_table(tab)
         print(f"table {tab.bytes()/1e9:.1f} GB", flush=True)
@@ -87,7 +87,7 @@ def bench(name, B=16, accum=2, compile_=False, opt_name="muon", ckpt_ce=True, r=
     el = time.time() - t_all
     mem_gb = torch.cuda.max_memory_allocated() / 1e9
     tot = sum(tt.values())
-    from shiki.v4.core import count_params
+    from iyafai.v4.core import count_params
     npar = count_params(core, True) / 1e6
     print(f"{name:10s} {npar:5.0f}M tok/s {n_tok / el:8.0f} Mparam*tok/s {npar * n_tok / el / 1e3:6.0f}k  fwd {tt['fwd'] / tot:.0%} bwd {tt['bwd'] / tot:.0%} opt {tt['opt'] / tot:.0%}"
           f"  mem {mem_gb:.0f} GB", flush=True)

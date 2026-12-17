@@ -1,8 +1,8 @@
-"""Generation, multi-turn chat and CLI for SHIKI.
+"""Generation, multi-turn chat and CLI for iyafai.
 
-    shiki gen "日本の首都は" --think 8
-    shiki chat --session work            # state persists in artifacts/shiki/sessions
-    shiki gen "..." --think 16 --tol 0.01  # adaptive: stop thinking when the state settles
+    iyafai gen "日本の首都は" --think 8
+    iyafai chat --session work            # state persists in artifacts/iyafai/sessions
+    iyafai gen "..." --think 16 --tol 0.01  # adaptive: stop thinking when the state settles
 
 Prompts are not aligned to patches, so the remainder of the last partial patch is
 *forced* while the local decoder emits the next patch (prefix-constrained decode).
@@ -17,18 +17,18 @@ from pathlib import Path
 
 import torch
 
-from .model import ShikiConfig, ShikiModel
+from .model import IyafaiConfig, IyafaiModel
 from .store import ValueStore
 from . import codec as codec_mod
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CKPT = ROOT / "artifacts" / "shiki" / "lm" / "ckpt.pt"
-SESS = ROOT / "artifacts" / "shiki" / "sessions"
+DEFAULT_CKPT = ROOT / "artifacts" / "iyafai" / "lm" / "ckpt.pt"
+SESS = ROOT / "artifacts" / "iyafai" / "sessions"
 
 
-def load(ckpt: str | os.PathLike, mem_path: str | None = None) -> ShikiModel:
+def load(ckpt: str | os.PathLike, mem_path: str | None = None) -> IyafaiModel:
     ck = torch.load(ckpt, map_location="cpu", weights_only=False)
-    m = ShikiModel(ShikiConfig(**ck["cfg"]))
+    m = IyafaiModel(IyafaiConfig(**ck["cfg"]))
     m.load_state_dict(ck["model"], strict=False)
     m.codec = codec_mod.make(ck.get("codec"), m.cfg.patch)
     if m.mem is not None:
@@ -47,7 +47,7 @@ def load(ckpt: str | os.PathLike, mem_path: str | None = None) -> ShikiModel:
 class Session:
     """Holds the incremental state: KV caches + bytes not yet forming a full patch."""
 
-    def __init__(self, model: ShikiModel, think: int = 4, tol: float = 0.0):
+    def __init__(self, model: IyafaiModel, think: int = 4, tol: float = 0.0):
         self.m, self.think, self.tol = model, think, tol
         self.caches = model.new_caches(max(think, 1))
         self.pending = b""          # bytes not yet fed (shorter than one patch)
@@ -158,13 +158,13 @@ def _stream_printer(codec=None):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="shiki")
+    ap = argparse.ArgumentParser(prog="iyafai")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("gen", "ask", "chat"):
         p = sub.add_parser(name)
         if name != "chat":
             p.add_argument("prompt")
-        p.add_argument("--ckpt", default=os.environ.get("SHIKI_CKPT", str(DEFAULT_CKPT)))
+        p.add_argument("--ckpt", default=os.environ.get("IYAFAI_CKPT", str(DEFAULT_CKPT)))
         p.add_argument("--mem", default=None)
         p.add_argument("--think", type=int, default=None, help="max core iterations per patch")
         p.add_argument("--tol", type=float, default=0.0, help=">0: stop iterating once the state settles")
@@ -193,7 +193,7 @@ def main(argv=None):
     else:
         turns = [a.prompt] if a.cmd == "ask" else None
         if a.cmd == "chat":
-            print("SHIKI chat  (/reset, /quit)", file=sys.stderr)
+            print("iyafai chat  (/reset, /quit)", file=sys.stderr)
         while True:
             if turns is not None:
                 if not turns:
@@ -216,7 +216,7 @@ def main(argv=None):
                              stream=None)
             s.user_open = b"<|user|>" in out
             text = s.codec.decode(out)[0].split("<|user|>")[0].rstrip()
-            print(("" if a.cmd == "ask" else "shiki> ") + text, flush=True)
+            print(("" if a.cmd == "ask" else "iyafai> ") + text, flush=True)
             if sp:
                 s.save(sp)
 

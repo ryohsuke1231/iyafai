@@ -7,7 +7,7 @@ R=$WS/runs; D=$WS/ric
 while [ ! -f $D/train_info.json ] || [ ! -f $D/val_info.json ]; do sleep 60; done
 C="--init-from $R/lm_H8em/ckpt.pt --fresh --preset H8 --d 768 --heads 12 --opt muon --lr 3e-4 --sched wsd --warmup 300
    --seq 1540 --batch 16 --accum 2 --eval-every 100000 --eval-n 100 --save-min 10 --threads 4 --compile --device cuda"
-run() { n=$1; shift; [ -f $R/$n/done ] || { mkdir -p $R/$n && python3 -m shiki.v4.lm --out $R/$n $C "$@" >> $R/$n.out 2>&1 && touch $R/$n/done; }; }
+run() { n=$1; shift; [ -f $R/$n/done ] || { mkdir -p $R/$n && python3 -m iyafai.v4.lm --out $R/$n $C "$@" >> $R/$n.out 2>&1 && touch $R/$n/done; }; }
 ev() { python3 scripts/ric_eval.py --ckpt $1 --ric $D --n 2000 --tag $2 >> $R/ric_eval.jsonl 2>> $R/ric_eval.err; }
 ev $R/lm_H8em/ckpt.pt H8em &
 run ric_100M --tokens 1e8 --ric $D &

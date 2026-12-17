@@ -1,12 +1,12 @@
 import torch
-from shiki.model import ShikiConfig, ShikiModel
-from shiki.store import ValueStore
+from iyafai.model import IyafaiConfig, IyafaiModel
+from iyafai.store import ValueStore
 
 
 def _model(**kw):
     torch.manual_seed(0)
-    cfg = ShikiConfig(patch=4, d_local=32, d=64, heads=4, window=16, r_fixed=3, **kw)
-    m = ShikiModel(cfg).eval()
+    cfg = IyafaiConfig(patch=4, d_local=32, d=64, heads=4, window=16, r_fixed=3, **kw)
+    m = IyafaiModel(cfg).eval()
     if m.mem is not None:
         m.mem.store = ValueStore(m.mem.slots, m.mem.rdim)
         torch.nn.init.normal_(m.mem.out.weight, std=0.05)   # memory starts silent; make it matter here
@@ -49,7 +49,7 @@ def test_ssd_store_roundtrip(tmp_path):
 
 def test_session_emit_matches_teacher_forcing():
     """Greedy bytes from the cached local decoder == argmax of decode_logits."""
-    from shiki.generate import Session
+    from iyafai.generate import Session
     m = _model()
     P = m.cfg.patch
     s = Session(m, think=3)
@@ -84,7 +84,7 @@ def test_incremental_phase_attn():
 
 def test_session_emit_with_decoder_context():
     """dec_ctx: cached decoder with the preceding bytes == teacher-forced decode_logits with ctx."""
-    from shiki.generate import Session
+    from iyafai.generate import Session
     m = _model(dec_ctx=3)
     torch.nn.init.normal_(m.ctx_pos, std=0.5)
     P = m.cfg.patch
@@ -125,7 +125,7 @@ def test_silent_steps_exact_and_causal():
 
 
 def test_codecs_roundtrip_and_alignment():
-    from shiki import codec as C
+    from iyafai import codec as C
     t = "Hello 日本語のテスト🙂 abc\n<|user|>\nこんにちは"
     for c in (C.Codec(8), C.PadCodec(8), C.K2Codec(8, list("のはをにがでとたしてい日本"))):
         for pos in (0, 3, 7):

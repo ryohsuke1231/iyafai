@@ -14,11 +14,11 @@ The answer is read from the slow state (flat: z) through the tied head. Teacher-
 tokens = greedy-decoding exact match. Eval: accuracy vs number of cycles at test time (1..32), per difficulty
 (trained on d <= dmax, tested beyond).
 
-  PYTHONPATH=src .venv/bin/python -m shiki.v4.loop --out artifacts/v4/loop/hrm --mode hrm --minutes 60
+  PYTHONPATH=src .venv/bin/python -m iyafai.v4.loop --out artifacts/v4/loop/hrm --mode hrm --minutes 60
 """
 from __future__ import annotations
 
-SAVE_SEC = int(__import__("os").environ.get("SHIKI_SAVE_SEC", "300"))
+SAVE_SEC = int(__import__("os").environ.get("IYAFAI_SAVE_SEC", "300"))
 import argparse
 import json
 import math
@@ -377,7 +377,7 @@ def main():
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     rng = random.Random(args.seed + step)
-    from shiki.softstart import ramp; ramp(dev)                 # GPU load step from idle tripped the PSU
+    from iyafai.softstart import ramp; ramp(dev)                 # GPU load step from idle tripped the PSU
     t0 = time.time() - elapsed
 
     def save(final=False):

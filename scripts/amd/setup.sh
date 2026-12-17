@@ -1,4 +1,4 @@
-# AMD Developer Cloud (MI300X, ROCm PyTorch image) setup for SHIKI v4. Run on the VM: bash scripts/amd/setup.sh
+# AMD Developer Cloud (MI300X, ROCm PyTorch image) setup for iyafai v4. Run on the VM: bash scripts/amd/setup.sh
 # Then: python scripts/amd/check.py  (fla Triton kernel == PyTorch chunk form? speed?)  -> sets V4_FLA=0 if not OK
 WS=${WS:-/workspace}   # work dir (repo in $WS/iyafai, data in $WS/data, runs in $WS/runs)
 set -e

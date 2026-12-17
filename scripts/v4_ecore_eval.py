@@ -3,9 +3,9 @@ per-domain loss). usage: python scripts/v4_ecore_eval.py <runs_dir> [device] -> 
 import json, os, sys
 import torch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from shiki.v4.core import Core, CoreConfig, count_params
-from shiki.v4.data import Mix, V64
-from shiki.v4 import evals
+from iyafai.v4.core import Core, CoreConfig, count_params
+from iyafai.v4.data import Mix, V64
+from iyafai.v4 import evals
 
 root = sys.argv[1]; dev = sys.argv[2] if len(sys.argv) > 2 else "cpu"
 torch.set_num_threads(int(os.environ.get("THREADS", "12")))

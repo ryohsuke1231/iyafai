@@ -6,7 +6,7 @@ cd $WS/iyafai && export PYTHONPATH=src V4_DATA=$WS/data/mix_v1_k64 PYTORCH_HIP_A
 R=$WS/runs
 C="--init-from $R/ab_none/ckpt.pt --preset H8 --d 768 --heads 12 --opt muon --lr 3e-4 --sched wsd --warmup 500
    --eval-every 100000 --eval-n 100 --save-min 10 --threads 4 --compile --device cuda --seq 8192 --batch 4 --long-frac 0.5"
-run() { n=$1; shift; [ -f $R/$n/done ] || { mkdir -p $R/$n && python3 -m shiki.v4.lm --out $R/$n $C "$@" >> $R/$n.out 2>&1 && touch $R/$n/done; }; }
+run() { n=$1; shift; [ -f $R/$n/done ] || { mkdir -p $R/$n && python3 -m iyafai.v4.lm --out $R/$n $C "$@" >> $R/$n.out 2>&1 && touch $R/$n/done; }; }
 run ng_eqflop --tokens 4.2e8 --nograd-frac 0.75 &
 sleep 90; run ng_eqtok --tokens 3.6e8 --nograd-frac 0.75 &
 wait

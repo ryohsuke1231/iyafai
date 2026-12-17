@@ -9,7 +9,7 @@ Sleep  NREM: for stored memories, the model writes its own question from the car
 Measure closed-book accuracy on the day's people (consolidation) and the in-context / snapshot accuracy on new
        people (retention), before and after.
 
-  PYTHONPATH=src .venv/bin/python -m shiki.v4.sleep --run artifacts/v4/cart/r2 --n-day 200 --steps 400
+  PYTHONPATH=src .venv/bin/python -m iyafai.v4.sleep --run artifacts/v4/cart/r2 --n-day 200 --steps 400
 """
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def main():
         ev = C.evaluate(core, None, task, n=100, ks=(1,), seed=4242)
         return ev["k1"]["incontext"], ev["k1"]["snap"]
 
-    from shiki.softstart import ramp; ramp(args.device)          # GPU load step from idle tripped the PSU
+    from iyafai.softstart import ramp; ramp(args.device)          # GPU load step from idle tripped the PSU
     before = {"closed_book": closed_book(core, task, qs)}
     before["incontext"], before["snap"] = skill()
     print("before", before, flush=True)

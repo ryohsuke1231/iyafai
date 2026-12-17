@@ -1,4 +1,4 @@
-"""SHIKI v4 building blocks (docs/V4_SPEC.md §4.1).
+"""iyafai v4 building blocks (docs/V4_SPEC.md §4.1).
 
 - gated_delta_chunk / gated_delta_step: Gated DeltaNet fast-weight recurrence (pure PyTorch, chunkwise
   parallel form for training, single step for decoding). The state S (B,H,Dk,Dv) is the "synaptic"

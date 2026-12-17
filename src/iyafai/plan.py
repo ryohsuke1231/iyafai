@@ -1,6 +1,6 @@
 """Plan-then-render models (alternative architectures 1 and 3).
 
-Both reuse SHIKI's byte encoder / context core / byte decoder, but "Think" is a
+Both reuse iyafai's byte encoder / context core / byte decoder, but "Think" is a
 different process that operates on a latent *plan* of the next L patches:
 
   refine  (arch 1, latent-diffusion-like): z_0 = learned init + noise, then
@@ -23,7 +23,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .model import MLP, RMSNorm, ShikiConfig, ShikiModel
+from .model import MLP, RMSNorm, IyafaiConfig, IyafaiModel
 
 
 class XBlock(nn.Module):
@@ -63,12 +63,12 @@ class XBlock(nn.Module):
 
 
 class PlanModel(nn.Module):
-    def __init__(self, cfg: ShikiConfig, mode: str = "refine", block: int = 1, steps: int = 4,
+    def __init__(self, cfg: IyafaiConfig, mode: str = "refine", block: int = 1, steps: int = 4,
                  layers: int = 2, aux: float = 1.0, window: int = 256):
         super().__init__()
         assert mode in ("refine", "energy", "hybrid")
         self.cfg, self.mode, self.L, self.T, self.aux, self.window = cfg, mode, block, steps, aux, window
-        self.base = ShikiModel(cfg)
+        self.base = IyafaiModel(cfg)
         d = cfg.d
         self.slot = nn.Parameter(torch.randn(block, d) * 0.02)
         self.step_e = nn.Parameter(torch.zeros(64, d))
@@ -89,7 +89,7 @@ class PlanModel(nn.Module):
 
     # ----------------------------------------------------------------- helpers
     def context(self, x_ctx, r_ctx: int):
-        """bytes (B, N*P) -> per-patch context vectors (B, N, d) from the SHIKI core."""
+        """bytes (B, N*P) -> per-patch context vectors (B, N, d) from the iyafai core."""
         return self.base.core_forward(self.base.encode(x_ctx), r_ctx)
 
     def masks(self, anchors: torch.Tensor, N: int, device):
@@ -159,7 +159,7 @@ class PlanModel(nn.Module):
 
     # ----------------------------------------------------------------- training
     def forward(self, x, r: int | None = None, deep: list | None = None, silent_pos=None):
-        """Same contract as ShikiModel.forward (block=1): every patch predicts the
+        """Same contract as IyafaiModel.forward (block=1): every patch predicts the
         next one, but via plan refinement with r steps."""
         P = self.cfg.patch
         B, T = x.shape

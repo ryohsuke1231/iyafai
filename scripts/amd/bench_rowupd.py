@@ -1,6 +1,6 @@
 """Row-update kernel: rows per program / warps (memlayer._row_update_all_kernel)."""
 import time, torch, triton
-import shiki.v4.memlayer as ML
+import iyafai.v4.memlayer as ML
 tab = ML.MemTable(4096, 1536, device="cuda")
 M, K = 32768, 128
 rows = torch.randint(0, tab.N, (M, K), device="cuda"); w = torch.rand(M, K, device="cuda"); g = torch.randn(M, 1536, device="cuda").bfloat16()

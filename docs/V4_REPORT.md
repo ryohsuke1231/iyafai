@@ -1,6 +1,6 @@
-# SHIKI v4 Experiment Report (2026-12-13–)
+# iyafai v4 Experiment Report (2026-12-13–)
 
-The spec is `docs/V4_SPEC.md`. The code is in `src/shiki/v4/`. Results of each experiment are appended to the table below.
+The spec is `docs/V4_SPEC.md`. The code is in `src/iyafai/v4/`. Results of each experiment are appended to the table below.
 
 ## 0. Foundations (what we built)
 
@@ -259,7 +259,7 @@ Policy: Do not discard based on a single small-scale point; separate "broken (im
 
 **Request 4: fused DeltaNet path** (`layers.py`, `V4_FUSED=1`): Passing q/k/v to fla in fp32 as (B,H,T,D) involved many transposed copies and dtype conversions. → Keep bf16 and use (B,T,H,D), do L2 normalization, the decay gate, and the sigmoid of β inside fla's chunk kernel, use fla's Triton causal_conv1d(+silu) for the short convolution, and use fla's fused RMSNorm×silu(gate) for the output. Parameter names are the same (existing checkpoints load as-is). `scripts/amd/test_fused.py`: outputs, states, and all gradients match the reference path within bf16 error (relative 0.3–1.9%). One layer (B4,T2048,d1536) 15.7→11.8 ms (eager), whole model (compile, B16, under load) 19.1k→20.6k (+8%). The main training uses fused from 06:02 UTC.
 
-**Request 1: large memory layer** (`src/shiki/v4/memlayer.py`): product-key memory (Memory+ style: 4 heads × top-32, the value table shared across all layers, output Wo zero-initialized = adding it to a trained checkpoint initially does nothing). The value table is not an nn.Parameter but a bf16 array on HBM. Gradients record only (row, weight, output gradient), and after the optimizer, updates are done per row with AdaGrad + stochastic rounding. Saving is raw files (`mem/values.bf16.npy`, `acc.f32.npy`, mmap so they can be read directly from the SSD). Three Triton kernels (weighted aggregation, gradient inner product, row update).
+**Request 1: large memory layer** (`src/iyafai/v4/memlayer.py`): product-key memory (Memory+ style: 4 heads × top-32, the value table shared across all layers, output Wo zero-initialized = adding it to a trained checkpoint initially does nothing). The value table is not an nn.Parameter but a bf16 array on HBM. Gradients record only (row, weight, output gradient), and after the optimizer, updates are done per row with AdaGrad + stochastic rounding. Saving is raw files (`mem/values.bf16.npy`, `acc.f32.npy`, mmap so they can be read directly from the SSD). Three Triton kernels (weighted aggregation, gradient inner product, row update).
 - The first version grouped rows with `torch.sort / unique / cumsum` → **while the GPU was shared by 4–5 processes, all processes stalled** (05:46–06:00; resuming when the measurement process was killed). Judged to be the same type as hipBLASLt (rocprim's decoupled look-back = inter-block waiting), and rewrote it as atomic counting + a 3-stage scan with no waiting + atomic placement + per-row kernel. It hit HIP's per-launch limit (N=16.7M programs × 256 threads), so 16 rows per program.
 - Speed (16.7M rows × 1536 = 52 GB, 33k tokens, under load): forward 34–38 ms, backward 37 ms, update 34 ms. embedding_bag (61 ms) has been replaced with Triton. In the main training (2 layers), about +30% per step is expected.
 

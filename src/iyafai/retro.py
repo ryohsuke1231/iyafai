@@ -1,9 +1,9 @@
 """C1: convert a pretrained Qwen3.5 into our architecture (prelude -> shared recurrent core x r -> coda,
 pruned ~60k output vocab) and retrain it ("retrofitted recurrence", McLeish et al. 2025).
 
-    python -m shiki.retro layers  --base Qwen/Qwen3.5-0.8B-Base --data data/c1          # layer-drop scan
-    python -m shiki.retro train   --base ... --data ... --out runs/c1_retro --prelude 0-3 --recur 12-19 --coda 20-23
-    python -m shiki.retro eval    --ckpt runs/c1_retro/ckpt.pt --rs 1,2,4,8,16
+    python -m iyafai.retro layers  --base Qwen/Qwen3.5-0.8B-Base --data data/c1          # layer-drop scan
+    python -m iyafai.retro train   --base ... --data ... --out runs/c1_retro --prelude 0-3 --recur 12-19 --coda 20-23
+    python -m iyafai.retro eval    --ckpt runs/c1_retro/ckpt.pt --rs 1,2,4,8,16
 
 Think = the core block applied r times to the whole sequence; r is random in training (Poisson-lognormal,
 mean ramped up by a curriculum, gradients through the last --bptt iterations only), chosen freely at test time.

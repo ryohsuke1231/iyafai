@@ -6,8 +6,8 @@ context total. The core sees, per order, the count-weighted mean of the candidat
 plus log-count features, projected to d and added to the input embedding (--tab in) and optionally also to the final
 hidden state (--tab inout). The projections start at zero, so step 0 equals the baseline. No fixed interpolation.
 
-  python -m shiki.v4.tablm --tabdir tab/s1a --out runs/xtab1_base --tab none
-  python -m shiki.v4.tablm --tabdir tab/s1a --out runs/xtab1_in --tab in --orders 2,3,4,6,8,12,16
+  python -m iyafai.v4.tablm --tabdir tab/s1a --out runs/xtab1_base --tab none
+  python -m iyafai.v4.tablm --tabdir tab/s1a --out runs/xtab1_in --tab in --orders 2,3,4,6,8,12,16
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from .core import Core, CoreConfig, count_params, chunked_ce
 from .lm import PRESETS
 
 STOP = []
-SAVE_SEC = int(os.environ.get("SHIKI_SAVE_SEC", "300"))     # power cuts: lose at most 5 min
+SAVE_SEC = int(os.environ.get("IYAFAI_SAVE_SEC", "300"))     # power cuts: lose at most 5 min
 
 
 class TabData:
@@ -216,7 +216,7 @@ def main():
                     return ready.pop(i)
             time.sleep(0.002)
 
-    from shiki.softstart import ramp; ramp(dev)                 # GPU load step from idle tripped the PSU (2026-12-14)
+    from iyafai.softstart import ramp; ramp(dev)                 # GPU load step from idle tripped the PSU (2026-12-14)
     t0, last, tl, nl = time.time(), time.time(), 0.0, 0
     while step < total:
         lr = a.lr * min(1.0, (step + 1) / a.warmup) * (min(1.0, (total - step) / (0.2 * total)) * 0.9 + 0.1)   # WSD

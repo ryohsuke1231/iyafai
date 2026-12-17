@@ -7,7 +7,7 @@ clock and voltage, and the full load lands on top of that in microseconds. The 1
 
 ramp() runs matmuls of growing size for `seconds` (small kernels use few SMs, so the current rises gradually), then
 returns right before the caller's loop, so the GPU goes from "almost full" to "full" instead of from idle.
-Disable with SHIKI_NO_SOFTSTART=1.
+Disable with IYAFAI_NO_SOFTSTART=1.
 """
 from __future__ import annotations
 
@@ -18,9 +18,9 @@ import torch
 
 
 def ramp(device, seconds: float = 20.0) -> None:
-    if not str(device).startswith("cuda") or not torch.cuda.is_available() or os.environ.get("SHIKI_NO_SOFTSTART"):
+    if not str(device).startswith("cuda") or not torch.cuda.is_available() or os.environ.get("IYAFAI_NO_SOFTSTART"):
         return
-    seconds = float(os.environ.get("SHIKI_SOFTSTART_SEC", seconds))
+    seconds = float(os.environ.get("IYAFAI_SOFTSTART_SEC", seconds))
     nmax = 4096
     a = torch.randn(nmax, nmax, device=device, dtype=torch.float16)
     t0 = time.time()

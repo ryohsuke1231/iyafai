@@ -1,4 +1,4 @@
-"""Large product-key memory layer for SHIKI v4 ("knowledge in tables, reasoning in the core").
+"""Large product-key memory layer for iyafai v4 ("knowledge in tables, reasoning in the core").
 
 Memory+ style (Lample et al. 2019 PKM; Berges et al. 2024 "Memory Layers at Scale"):
   q = norm(Wq x) split into H heads, each head into two halves q1, q2;

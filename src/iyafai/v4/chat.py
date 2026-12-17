@@ -6,7 +6,7 @@
 - Every turn is also written to the session's MemStore (snapshot + text card) for later retrieval / sleep.
 - --think K: K latent thoughts before answering (needs a think.py checkpoint with the projection).
 
-  PYTHONPATH=src .venv/bin/python -m shiki.v4.chat --ckpt runs/main_lm/ckpt.pt --session work
+  PYTHONPATH=src .venv/bin/python -m iyafai.v4.chat --ckpt runs/main_lm/ckpt.pt --session work
 """
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def reply(core, voc, state, user, max_new=256, temp=0.7, top_p=0.9, think=0, pro
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", default=os.environ.get("SHIKI_V4_CKPT", os.path.join(ROOT, "artifacts/v4/main/ckpt.pt")))
+    ap.add_argument("--ckpt", default=os.environ.get("IYAFAI_V4_CKPT", os.path.join(ROOT, "artifacts/v4/main/ckpt.pt")))
     ap.add_argument("--session", default="default")
     ap.add_argument("--think", type=int, default=0)
     ap.add_argument("--temp", type=float, default=0.7)
@@ -114,7 +114,7 @@ def main():
             print("(session state cleared)")
             continue
         text, state = reply(core, voc, state, user, temp=args.temp, think=args.think, proj=proj, window=args.window)
-        print("shiki>", text, flush=True)
+        print("iyafai>", text, flush=True)
         torch.save(state, sp)
         ids = torch.tensor([voc.enc(f"user: {user}\nassistant: {text}\n")])
         h, st = core.hidden(ids, return_state=True)

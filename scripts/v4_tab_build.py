@@ -31,7 +31,7 @@ GOLD = np.uint64(0x9E3779B97F4A7C15)
 WEIGHTS = {"fineweb_edu": 0.6, "fineweb2_ja": 0.8, "openthoughts": 0.7, "smoltalk": 1.0, "openmath2": 1.0,
            "openscience": 0.6, "opencodeinstruct": 1.0, "opc_pkg": 1.0, "opc_evol": 1.5, "opc_edu": 2.0,
            "gsm8k": 4.0, "ja_logic_math_code": 1.2, "ja_magpie": 2.0, "ja_oasst2": 3.0, "ja_tanuki": 2.0,
-           "ja_wikiqa": 2.0}                                  # = shiki.v4.data.WEIGHTS
+           "ja_wikiqa": 2.0}                                  # = iyafai.v4.data.WEIGHTS
 SREC = np.dtype([("h", "<u8"), ("y", "<u2")])
 QREC = np.dtype([("h", "<u8"), ("y", "<u2"), ("q", "<u4"), ("s", "u1")])
 

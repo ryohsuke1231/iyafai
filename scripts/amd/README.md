@@ -1,4 +1,4 @@
-# AMD Developer Cloud (MI300X) — SHIKI v4 main run
+# AMD Developer Cloud (MI300X) — iyafai v4 main run
 
 Credit: $100 (≈ 38 h at $2.59/h, or ≈ 50 h at $1.99/h), expires 30 days after deposit. Powered-off droplets still bill;
 when credit runs out the VM is deleted with its data. A payment method on file is charged after the credit.

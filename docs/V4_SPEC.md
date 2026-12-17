@@ -1,4 +1,4 @@
-# SHIKI v4 Specification (2026-12-13 edition; new sessions start reading here)
+# iyafai v4 Specification (2026-12-13 edition; new sessions start reading here)
 
 The full history, investigations, and references so far are in `docs/NEW_ARCH_V4.md` (§0–§11). This document is the definitive version that organizes that content.
 For v3 and earlier, see `docs/NEW_ARCH_PLAN.md` (§1–§16). The owner's decisions are also in the memory `v4-design-decisions.md`.
@@ -74,7 +74,7 @@ Input → language area (in) → cortical core: fast-weight recurrent net + dend
 
 ### 4.3 Prefrontal Cortex: Think, Working Memory, Metacognition, and the Global Workspace
 - **Working-memory slots**: retain intermediate results (v3's C1-interm confirmed that the model uses them when intermediate results are taught). Introduce a representation that separates structure and content (cognitive maps, TEM / MapFormer).
-- **Latent Think**: think in internal state without emitting tokens. Training is mainly **I1 CODI-style self-distillation**. The same model acts as both the "teacher that thinks by writing" and the "student that thinks latently," aligning the hidden state immediately before the answer. Coconut-style (gradually replacing written reasoning with latent states, `src/shiki/latent.py`) is for comparison.
+- **Latent Think**: think in internal state without emitting tokens. Training is mainly **I1 CODI-style self-distillation**. The same model acts as both the "teacher that thinks by writing" and the "student that thinks latently," aligning the hidden state immediately before the answer. Coconut-style (gradually replacing written reasoning with latent states, `src/iyafai/latent.py`) is for comparison.
 - **I11 latent trial**: run predictions of tool results and evaluations of candidate actions on latent states without words (MuZero / Dreamer-style planning in latent space).
 - **I5 cortical column voting**: place multiple small heads with different hypotheses, exchange evidence, and vote (Thousand Brains theory). Almost free on K6.
 - **A3 metacognition**: read confidence from internal state and use it to choose among "answer / retrieve memory / think more / verify with a tool / say I don't know."
@@ -131,8 +131,8 @@ Total $150–250.
 |---|---|---|
 | Training data mix_v1 (tokenized, 3 billion tokens, 220,000 math intermediate-step problems) | `data/mix_v1_tok/` (original jsonl is `mix_v1/`) | Complete |
 | Task evaluation | `scripts/taskeval.py`, `artifacts/taskeval/` | Complete. Queries an OpenAI-compatible server |
-| 0.8B latent Think comparison (Coconut style, GSM8K, direct answer / latent / thinking by writing) | Sub-machine GPU, `scripts/gpu_remote/jobs/latent08.sh`, `src/shiki/latent.py`, results in the sub-machine's `runs/lat08_*/log.jsonl` | Running (stage 1, 1.3 questions/sec). Stage 0 (one epoch of learning to think by writing) gave 0.443. About 14 hours total |
-| v3-series code (main line with Qwen as the core) | `src/shiki/main.py` (not executed), `large.py`, `retro.py`, `packs.py` | On hold. Components (HashTable, Plan, ApicalMLP, chunked loss) can be reused in v4 |
-| Small SHIKI (v1) code | `src/shiki/model.py` and others | Serves as a reference for the fast-weight core (`delta_layers`) |
+| 0.8B latent Think comparison (Coconut style, GSM8K, direct answer / latent / thinking by writing) | Sub-machine GPU, `scripts/gpu_remote/jobs/latent08.sh`, `src/iyafai/latent.py`, results in the sub-machine's `runs/lat08_*/log.jsonl` | Running (stage 1, 1.3 questions/sec). Stage 0 (one epoch of learning to think by writing) gave 0.443. About 14 hours total |
+| v3-series code (main line with Qwen as the core) | `src/iyafai/main.py` (not executed), `large.py`, `retro.py`, `packs.py` | On hold. Components (HashTable, Plan, ApicalMLP, chunked loss) can be reused in v4 |
+| Small iyafai (v1) code | `src/iyafai/model.py` and others | Serves as a reference for the fast-weight core (`delta_layers`) |
 | Qwen3.5 GGUF (0.8B/4B/9B/35B-A3B) | `models/` | Do not load 35B-A3B (22GB) on the K6 |
 

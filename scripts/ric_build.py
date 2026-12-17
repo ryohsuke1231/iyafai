@@ -245,7 +245,7 @@ def _one(job):
 
 
 def cmd_windows(a):
-    from shiki.v4.data import WEIGHTS
+    from iyafai.v4.data import WEIGHTS
     ix = Index(a.out)
     srcs = sources(ix.meta["data"])                  # targets come from the primary data only
     vf = ix.meta["val_frac"]

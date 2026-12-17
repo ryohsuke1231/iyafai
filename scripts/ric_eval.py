@@ -20,7 +20,7 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from shiki.v4.core import Core, CoreConfig          # noqa: E402
+from iyafai.v4.core import Core, CoreConfig          # noqa: E402
 
 
 def load(ck, dev):
@@ -32,7 +32,7 @@ def load(ck, dev):
     if cfg.ternary and ar.get("ternary_from", 0) > 0:      # lm.py trains full precision until ternary_from x total
         total = int(ar["tokens"] // (ar["batch"] * ar["seq"] * ar["accum"]))
         on = s["step"] >= int(ar["ternary_from"] * total)
-        from shiki.v4.layers import Lin
+        from iyafai.v4.layers import Lin
         for m in core.modules():
             if isinstance(m, Lin):
                 m.ternary = m.ternary and on

@@ -1,4 +1,4 @@
-"""SHIKI-1: byte-patch latent reasoner with recurrent-depth "Think" and an SSD memory.
+"""iyafai-1: byte-patch latent reasoner with recurrent-depth "Think" and an SSD memory.
 
 Three ideas, each separable so it can be ablated:
 
@@ -29,7 +29,7 @@ import torch.nn.functional as F
 
 
 @dataclass
-class ShikiConfig:
+class IyafaiConfig:
     patch: int = 8
     d_local: int = 256
     enc_layers: int = 1
@@ -56,7 +56,7 @@ class ShikiConfig:
     halt: int = 0              # 1: learned halting head on the core state (trained from deep supervision)
     state_noise: float = 0.0   # gaussian noise on the core state during training (destabilises fixed points)
     slots: int = 0             # >0: private latent workspace slots per patch, rewritten every iteration
-    tab_dim: int = 0           # >0: C3 hashed-context teacher tables as an extra patch input (src/shiki/table.py)
+    tab_dim: int = 0           # >0: C3 hashed-context teacher tables as an extra patch input (src/iyafai/table.py)
     delta_layers: int = 0      # gated-delta-rule recurrent layers after the prelude (unbounded context)
     mem_peer: int = 0          # 1: memory rows are single-neuron experts (u, v): out = sum w*act(u.x)*v (PEER)
     # product-key memory (0 disables)
@@ -322,7 +322,7 @@ class DeltaBlock(nn.Module):
 
 
 class Block(nn.Module):
-    def __init__(self, cfg: ShikiConfig, mem: ProductKeyMemory | None = None, window: int = 0,
+    def __init__(self, cfg: IyafaiConfig, mem: ProductKeyMemory | None = None, window: int = 0,
                  d: int | None = None, heads: int | None = None, phase: int = 0):
         super().__init__()
         d = d or cfg.d
@@ -342,8 +342,8 @@ class Block(nn.Module):
         return x
 
 
-class ShikiModel(nn.Module):
-    def __init__(self, cfg: ShikiConfig):
+class IyafaiModel(nn.Module):
+    def __init__(self, cfg: IyafaiConfig):
         super().__init__()
         self.cfg = cfg
         P, dl, d = cfg.patch, cfg.d_local, cfg.d

@@ -8,7 +8,7 @@ concatenated), i.e. topic-blocked reading. Pack choice:
            only counted after them); trained with CE against the topic group, used hard at eval
 Baselines at equal tokens: --n-packs 1 (one shared extra FFN = same active params) and --pack-width 0 (no extra).
 
-    python -m shiki.packs train --data data/c1 --topics runs/c2_embed/topics.npz --out runs/c2_p8 --n-packs 8
+    python -m iyafai.packs train --data data/c1 --topics runs/c2_embed/topics.npz --out runs/c2_p8 --n-packs 8
 """
 import argparse, json, math, os, time
 import numpy as np
@@ -16,7 +16,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from shiki.retro import Retro, load_base, rng, byte_lens, poisson_lognormal, chunked_loss
+from iyafai.retro import Retro, load_base, rng, byte_lens, poisson_lognormal, chunked_loss
 
 
 class PackMLP(nn.Module):

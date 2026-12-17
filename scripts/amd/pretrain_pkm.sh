@@ -7,7 +7,7 @@ cd $WS/iyafai && export PYTHONPATH=src V4_DATA=$WS/data/mix_v1_k64 PYTORCH_HIP_A
 R=$WS/runs
 [ -f $R/main_pkm.done ] && exit 0
 SEQ=${SEQ:-2048}; BATCH=${BATCH:-16}; ACCUM=${ACCUM:-2}; LONG=${LONG:-0}
-python3 -m shiki.v4.lm --out $R/main_pkm --init-from $R/main_lm/ckpt.pt --preset M500 --d 1536 --heads 12 --tokens ${TOK:-5e9} \
+python3 -m iyafai.v4.lm --out $R/main_pkm --init-from $R/main_lm/ckpt.pt --preset M500 --d 1536 --heads 12 --tokens ${TOK:-5e9} \
   --seq $SEQ --batch $BATCH --accum $ACCUM --long-frac $LONG \
   --eval-every 5000 --eval-n 200 --opt muon --ternary-from 0.8 --sched wsd --emb-init $WS/data/mix_v1_k64/qwen4b_emb64.npy \
   --lr 6e-4 --warmup 2000 --mem-frac 0.25 --save-min 10 --threads 8 --compile --device cuda \

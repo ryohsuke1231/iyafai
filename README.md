@@ -1,6 +1,6 @@
-# iyafai — SHIKI v4: a small, brain-inspired language model for one laptop
+# iyafai v4: a small, brain-inspired language model for one laptop
 
-SHIKI is an independent research project: build a language model that runs **locally on a small AMD laptop**
+iyafai is an independent research project: build a language model that runs **locally on a small AMD laptop**
 (Ryzen 7 7840HS + Radeon 780M iGPU, 12–32 GB RAM, NVMe SSD) at 30–200 tokens/s, and see how far a
 **non-Transformer, brain-inspired core** plus **knowledge kept on the SSD** can go in Japanese and English
 text, code and multi-step tasks. No pretrained LLM is used as the generator: the core is trained from scratch.
@@ -16,7 +16,7 @@ project owner, who sets the goals and rules, makes the decisions and reviews the
 DeepSeek models were also used as a helper for idea reviews and for translating the docs from Japanese to English.
 No outputs of these assistants were used as training data for the models in this project.
 
-## Architecture (`src/shiki/v4/`)
+## Architecture (`src/iyafai/v4/`)
 
 | Part | File | What it is |
 |---|---|---|
@@ -45,7 +45,7 @@ No outputs of these assistants were used as training data for the models in this
 ```bash
 pip install torch fla-core==0.6.1 numpy
 PYTHONPATH=src python -m pytest -q tests/test_v4.py
-PYTHONPATH=src python -m shiki.v4.think --out runs/note --mode note --minutes 30 --device cuda
+PYTHONPATH=src python -m iyafai.v4.think --out runs/note --mode note --minutes 30 --device cuda
 ```
 
 Data preparation scripts are in `scripts/` (`v4_*.py`); datasets are not included (see the licences of the sources).

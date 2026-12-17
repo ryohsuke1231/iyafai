@@ -7,9 +7,9 @@ R=$WS/runs; SWITCH=${SWITCH:-69000}
 step() { grep -o "'step': [0-9]*" $R/main_pkm.out | tail -n 1 | grep -o "[0-9]*"; }
 if [ ! -f $R/long_stage.started ]; then
   while [ "$(step)" -lt $SWITCH ] 2>/dev/null; do [ -f $R/main_pkm.done ] && break; sleep 60; done
-  P=$(pgrep -f "m shiki.v4.lm --out $R/main_pkm")
+  P=$(pgrep -f "m iyafai.v4.lm --out $R/main_pkm")
   if [ -n "$P" ]; then
-    kill -TERM $P; while pgrep -f "m shiki.v4.lm --out $R/main_pkm" >/dev/null; do sleep 5; done
+    kill -TERM $P; while pgrep -f "m iyafai.v4.lm --out $R/main_pkm" >/dev/null; do sleep 5; done
     echo "long stage from step $(step) at $(date -u)" > $R/long_stage.started
     SEQ=16384 BATCH=2 ACCUM=2 LONG=0.3 nohup bash scripts/amd/pretrain_pkm.sh > /dev/null 2>&1 &
   fi

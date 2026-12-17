@@ -1,7 +1,7 @@
 """On the MI300X: (1) fla kernel vs our PyTorch chunk form (forward + grads), (2) tokens/s of the lm preset.
 usage: PYTHONPATH=src python scripts/amd/check.py"""
 import os, time, torch
-from shiki.v4 import layers as L
+from iyafai.v4 import layers as L
 dev = "cuda"
 torch.manual_seed(0)
 B, H, T, D = 2, 4, 512, 64
@@ -24,13 +24,13 @@ except Exception as e:
     print("fla failed:", repr(e)[:300]); ok = False
 print("USE FLA:", ok, "-> export V4_FLA=%d" % int(ok))
 L.USE_FLA = ok
-from shiki.v4.core import Core, CoreConfig
-from shiki.v4.lm import PRESETS
+from iyafai.v4.core import Core, CoreConfig
+from iyafai.v4.lm import PRESETS
 for name, d, h in [("M500", 1536, 12), ("M1B", 2048, 16)]:
     cfg = CoreConfig(vocab=65536, d=d, heads=h, **PRESETS[name]); m = Core(cfg).to(dev)
     opt = torch.optim.AdamW(m.parameters(), lr=1e-4, fused=True)
     x = torch.randint(1, 65536, (8, 2049), device=dev)
-    from shiki.v4.core import chunked_ce
+    from iyafai.v4.core import chunked_ce
     for i in range(6):
         if i == 2: torch.cuda.synchronize(); t0 = time.time()
         m.new_step()

@@ -7,7 +7,7 @@ written reasoning at all (question -> latent passes -> answer). Baselines with t
   --mode cot    : finetune with written reasoning       (ceiling; not allowed by our design at inference)
   --mode latent : curriculum above
 
-    python -m shiki.latent --base Qwen/Qwen3.5-0.8B-Base --mode latent --out runs/lat08
+    python -m iyafai.latent --base Qwen/Qwen3.5-0.8B-Base --mode latent --out runs/lat08
 Data: GSM8K train (MIT). Eval: GSM8K test (first --eval-n), greedy, exact numeric match.
 """
 import argparse, json, math, os, random, re, signal, time

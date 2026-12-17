@@ -3,8 +3,8 @@ chunked CE == full CE, low-rank state reconstruction at full rank is exact."""
 import torch
 import torch.nn.functional as F
 
-from shiki.v4.layers import gated_delta_chunk, gated_delta_recurrent, DeltaLayer, AttnLayer
-from shiki.v4.core import Core, CoreConfig, chunked_ce, lowrank_state, fast_state
+from iyafai.v4.layers import gated_delta_chunk, gated_delta_recurrent, DeltaLayer, AttnLayer
+from iyafai.v4.core import Core, CoreConfig, chunked_ce, lowrank_state, fast_state
 
 
 def _core():
@@ -51,7 +51,7 @@ def test_lowrank_full_rank_exact():
 
 
 def test_memstore_roundtrip(tmp_path):
-    from shiki.v4.memstore import MemStore, pack_state, unpack_state
+    from iyafai.v4.memstore import MemStore, pack_state, unpack_state
     m = _core()
     _, st = m.hidden(torch.randint(1, 50, (1, 10)), return_state=True)
     fs = fast_state(st)

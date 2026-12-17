@@ -1,4 +1,4 @@
-"""SHIKI-L: converted Qwen3.5-4B core + design-v2 modules, trained by KD from Qwen3.5-9B.
+"""iyafai-L: converted Qwen3.5-4B core + design-v2 modules, trained by KD from Qwen3.5-9B.
 
 Modules (all zero-initialised on their output, so the converted model starts exactly at the original):
   --table     hashed n-gram memory (Engram-like, = v3 T1 / v2 hippocampal table). Rows are addressed only by the
@@ -13,7 +13,7 @@ Modules (all zero-initialised on their output, so the converted model starts exa
               teaches the model WITHOUT it (KL), updating only the core trainables (memory -> cortex consolidation).
 Trainable core: FFNs of the top --train-layers layers (others frozen, bf16).
 
-    python -m shiki.large train --data data/c1 --out runs/L1 --table
+    python -m iyafai.large train --data data/c1 --out runs/L1 --table
 """
 import argparse, json, math, os, time
 import numpy as np
@@ -21,7 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from shiki.retro import Retro, load_base, byte_lens, chunked_loss
+from iyafai.retro import Retro, load_base, byte_lens, chunked_loss
 
 P64 = (1 << 61) - 1
 

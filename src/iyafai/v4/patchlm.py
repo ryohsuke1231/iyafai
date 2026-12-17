@@ -6,7 +6,7 @@ every token (MegaByte-style), so its cost per token drops ~K x; small local modu
   dec : for chunk j+1: [proj(c_j); emb(x_{j+1,1..K-1})] -> L_dec causal layers (d_l) over K positions -> logits
 FLOPs/token are logged next to the loss so runs can be compared at equal compute with plain lm.py runs.
 
-  python -m shiki.v4.patchlm --out runs/patch_k8 --K 8 --tokens 9e8 --seq 1024 --batch 32
+  python -m iyafai.v4.patchlm --out runs/patch_k8 --K 8 --tokens 9e8 --seq 1024 --batch 32
 """
 from __future__ import annotations
 

@@ -29,7 +29,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.dirname(__file__))
-from shiki.v4.data import V64, Mix                 # noqa: E402
+from iyafai.v4.data import V64, Mix                 # noqa: E402
 from ric_build import Index, sources, ngrams8, EOS  # noqa: E402
 
 CALL, CALL_END, RES, RES_END = 65528, 65529, 65517, 65518     # <tool_call> </tool_call> <|object_ref_start|> <|object_ref_end|>

@@ -5,7 +5,7 @@ state (PCA'd, the token ending at or before p, i.e. causal) into row hash(bytes[
 the running mean and the count. No gradients: the table is written once, like a consolidation sweep.
 The student reads, for each patch, the rows of its last K bytes (mean + log count per K) as an extra input.
 
-Build:  python scripts/c3_build.py --src DIR[,DIR...] --out artifacts/shiki/c3/t1 --ks 6,12,24 --rows-log2 21
+Build:  python scripts/c3_build.py --src DIR[,DIR...] --out artifacts/iyafai/c3/t1 --ks 6,12,24 --rows-log2 21
 The table must be built from data the student does not train on (else rare contexts leak the target's own
 hidden state).
 """

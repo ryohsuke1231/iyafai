@@ -29,7 +29,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     args = ap.parse_args()
     os.environ.setdefault("V4_DATA", args.data)
-    from shiki.v4.data import Mix
+    from iyafai.v4.data import Mix
     from transformers import AutoModelForCausalLM
     mix = Mix(args.data, seed=args.seed)
     if args.sources:
@@ -69,7 +69,7 @@ def main():
     V = model.get_output_embeddings().weight.shape[0]
     invc = inv[:V].cuda()
     absent = invc == 0
-    from shiki.softstart import ramp; ramp("cuda")             # GPU load step from idle tripped the PSU (2026-12-14)
+    from iyafai.softstart import ramp; ramp("cuda")             # GPU load step from idle tripped the PSU (2026-12-14)
     while done < target and not stop:
         x, _ = mix.batch(B, T)
         srcs = mix.rng.integers(0, 1, B)                       # placeholder (Mix.batch hides the source)

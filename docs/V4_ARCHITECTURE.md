@@ -1,4 +1,4 @@
-# SHIKI v4 Architecture Overview (as of 2026-12-14)
+# iyafai v4 Architecture Overview (as of 2026-12-14)
 
 The original design specification is `docs/V4_SPEC.md` (2026-12-13), and the experimental numbers are in `docs/V4_REPORT.md`. This document compares the two and summarizes "what we currently think."
 Each component is labeled with a **status**: ✅ Confirmed by experiment / 🔶 Implemented, under validation / 📋 Design only / ❌ Tried and rejected.
@@ -30,7 +30,7 @@ Each component is labeled with a **status**: ✅ Confirmed by experiment / 🔶 
 ## 3. Overall Architecture
 
 ```
- User input (CLI: bin/shiki4 chat, sessions are saved)
+ User input (CLI: bin/iyafai4 chat, sessions are saved)
         │
         ▼
  ┌─ Vocabulary 65,535 (a pruned version of the Qwen3.5 vocabulary. Embeddings are initialized via PCA from Qwen3.5-4B)
@@ -56,7 +56,7 @@ Each component is labeled with a **status**: ✅ Confirmed by experiment / 🔶 
 
 ## 4. Details and Status of Each Component
 
-### 4.1 Cortical Core — `src/shiki/v4/core.py`, `layers.py`
+### 4.1 Cortical Core — `src/iyafai/v4/core.py`, `layers.py`
 
 | Item | Contents | Status |
 |---|---|---|
@@ -145,9 +145,9 @@ The memory-count control will be tested after binding is solved.
 | Memory compression | Train with low rank (`--train-lowrank`) | 🔶 Queue (v4_compress) |
 | Global workspace (A7), basal ganglia, cerebellum, latent trial (I11) | Design only | 📋 After main training |
 
-### 4.6 Inference and CLI — `chat.py`, `bin/shiki4`
+### 4.6 Inference and CLI — `chat.py`, `bin/iyafai4`
 
-- `bin/shiki4 chat --session name`: Saves the conversation state (fast weights + recent attention window) to `artifacts/v4/sessions/<name>/state.pt` and resumes from there next time. ✅ (resume confirmed over 2 turns)
+- `bin/iyafai4 chat --session name`: Saves the conversation state (fast weights + recent attention window) to `artifacts/v4/sessions/<name>/state.pt` and resumes from there next time. ✅ (resume confirmed over 2 turns)
 - Writes a snapshot to the memory store (memstore) on every turn. Latent Think via `--think K`.
 - Speed on K6: for ternary models of 500 million to 3 billion parameters, practical speed is expected with our own CPU kernels (even with 10× the training, inference cost is determined by parameter count). 📋 Kernels not yet written
 

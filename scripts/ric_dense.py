@@ -22,7 +22,7 @@ G = {}
 
 
 def _init(ric):
-    from shiki.v4.data import V64
+    from iyafai.v4.data import V64
     G["ix"] = Index(ric)
     G["srcs"] = sources(G["ix"].meta["data"], G["ix"].meta.get("extra"))
     G["v"] = V64(G["ix"].meta["data"])

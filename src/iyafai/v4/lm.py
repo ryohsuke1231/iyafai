@@ -1,6 +1,6 @@
 """v4 core pre-training on mix_v1 (E-CORE and the main run). Resumable (SIGTERM saves and exits 143).
 
-  python -m shiki.v4.lm --out runs/ecore_T --preset T8 --tokens 4e8 --device cuda
+  python -m iyafai.v4.lm --out runs/ecore_T --preset T8 --tokens 4e8 --device cuda
 Presets (same width/MLP; only the token mixer / sharing differs):
   T8  8 attention layers (Transformer baseline)      D8  8 Gated DeltaNet layers
   H8  DeltaNet + 2 attention layers (A1)              H8t same, ternary weights (A4)

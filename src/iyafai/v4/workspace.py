@@ -8,7 +8,7 @@ state and the workspace carry over (attention caches are dropped: bounded contex
 E-WS task: "Goal code: <5 digits>." + many unrelated documents + "What is the goal code?" -> answer.
 Compare: core alone (fast weights only) vs core + workspace, at growing filler length.
 
-  PYTHONPATH=src .venv/bin/python -m shiki.v4.workspace --out artifacts/v4/ws/r1 --minutes 60
+  PYTHONPATH=src .venv/bin/python -m iyafai.v4.workspace --out artifacts/v4/ws/r1 --minutes 60
 """
 from __future__ import annotations
 

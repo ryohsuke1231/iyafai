@@ -6,7 +6,7 @@ R=$WS/runs
 while [ ! -f $R/ab_pkm4k/done ]; do sleep 60; done          # HBM: wait for the PKM A/B to finish
 C="--init-from $R/ab_none/ckpt.pt --preset H8 --d 768 --heads 12 --tokens 3.6e8 --opt muon --lr 3e-4 --sched wsd --warmup 500
    --eval-every 100000 --eval-n 100 --save-min 10 --threads 4 --compile --device cuda"
-run() { n=$1; shift; [ -f $R/$n/done ] || { mkdir -p $R/$n && python3 -m shiki.v4.lm --out $R/$n $C "$@" >> $R/$n.out 2>&1 && touch $R/$n/done; }; }
+run() { n=$1; shift; [ -f $R/$n/done ] || { mkdir -p $R/$n && python3 -m iyafai.v4.lm --out $R/$n $C "$@" >> $R/$n.out 2>&1 && touch $R/$n/done; }; }
 run lc_short --seq 1024 --batch 32 &
 sleep 90; run lc_long --seq 8192 --batch 4 --long-frac 0.5 &
 wait

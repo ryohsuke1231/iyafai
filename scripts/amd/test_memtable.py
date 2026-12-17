@@ -1,7 +1,7 @@
 """memlayer: Triton row update == torch reference (up to stochastic rounding), speed of lookup/gather/step at main size.
 usage (rocm container): PYTHONPATH=src python3 scripts/amd/test_memtable.py [n_keys dv tokens]"""
 import sys, time, torch
-from shiki.v4.memlayer import MemTable, MemLayer
+from iyafai.v4.memlayer import MemTable, MemLayer
 torch.manual_seed(0)
 dev = "cuda"
 # 1) correctness on a small table
@@ -17,7 +17,7 @@ print("acc rel err", ((t1.acc - t2.acc).abs().max() / t1.acc.max()).item(), "V m
 # 2) speed at a realistic size
 nk, d, ntok = (int(a) for a in (sys.argv[1:4] if len(sys.argv) > 3 else (4096, 1536, 32768)))
 tab = MemTable(nk, d, device=dev); tid = None
-from shiki.v4.memlayer import register_table
+from iyafai.v4.memlayer import register_table
 tid = register_table(tab)
 lay = MemLayer(d, nk, d).to(dev); lay.attach(tid); torch.nn.init.normal_(lay.o.weight, std=0.02)
 x = torch.randn(1, ntok, d, device=dev, requires_grad=True)
@@ -46,7 +46,7 @@ if os.environ.get("PROF"):
         torch.cuda.synchronize()
     print(P.key_averages().table(sort_by="self_cuda_time_total", row_limit=25, max_name_column_width=70), flush=True)
 # 3) Triton gather fwd/bwd == torch reference
-import shiki.v4.memlayer as ML
+import iyafai.v4.memlayer as ML
 rows = torch.randint(0, tab.N, (500, 128), device=dev); w = torch.rand(500, 128, device=dev, requires_grad=True)
 o1 = ML._Gather.apply(w, rows, tid); gg = torch.randn_like(o1, dtype=torch.float32); (o1.float() * gg).sum().backward()
 dw1 = w.grad.clone(); w.grad = None; tab.pending.clear()

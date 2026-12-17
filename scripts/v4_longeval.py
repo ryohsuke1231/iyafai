@@ -14,8 +14,8 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from shiki.v4.core import Core, CoreConfig          # noqa: E402
-from shiki.v4.data import Mix                        # noqa: E402
+from iyafai.v4.core import Core, CoreConfig          # noqa: E402
+from iyafai.v4.data import Mix                        # noqa: E402
 
 
 def main():
@@ -37,13 +37,13 @@ def main():
     if cfg.ternary and ar.get("ternary_from", 0) > 0:      # lm.py trains full precision until ternary_from x total steps
         total = int(ar["tokens"] // (ar["batch"] * ar["seq"] * ar["accum"]))
         on = s["step"] >= int(ar["ternary_from"] * total)
-        from shiki.v4.layers import Lin
+        from iyafai.v4.layers import Lin
         for m in core.modules():
             if isinstance(m, Lin):
                 m.ternary = on
         print("ternary", on, flush=True)
     if cfg.mem_keys:
-        from shiki.v4.memlayer import MemTable
+        from iyafai.v4.memlayer import MemTable
         tab = MemTable(cfg.mem_keys, cfg.mem_dv or cfg.d, device=a.device)
         tab.load(a.mem or os.path.join(os.path.dirname(a.ckpt), "mem"))
         core.attach_table(tab)

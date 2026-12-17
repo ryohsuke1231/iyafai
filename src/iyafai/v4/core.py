@@ -1,4 +1,4 @@
-"""SHIKI v4 core: token embedding -> prelude blocks -> shared core blocks iterated r times -> coda -> head.
+"""iyafai v4 core: token embedding -> prelude blocks -> shared core blocks iterated r times -> coda -> head.
 
 Layer kinds: "D" = Gated DeltaNet (fast weights), "A" = softmax attention (hippocampal, A1, keep < 1/4).
 State (for snapshots / incremental decode) is a dict {(block_index, iteration): layer_state}.

@@ -1,4 +1,4 @@
-"""Thinking levels on an E-LOOP model (src/shiki/v4/loop.py): which test-time knobs buy accuracy, at what cost?
+"""Thinking levels on an E-LOOP model (src/iyafai/v4/loop.py): which test-time knobs buy accuracy, at what cost?
 
 Knobs (all on the same weights, greedy decoding of the answer):
   cycles   fixed number of core cycles per token (1, 2, 4, ...)
@@ -25,9 +25,9 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from shiki.v4 import ptasks as pt
-from shiki.v4.cart import Vocab
-from shiki.v4.loop import Looper
+from iyafai.v4 import ptasks as pt
+from iyafai.v4.cart import Vocab
+from iyafai.v4.loop import Looper
 
 
 def left_pad(seqs, dev):
@@ -193,7 +193,7 @@ def main():
     ck = torch.load(os.path.join(a.run, "ckpt.pt"), map_location=a.device, weights_only=False)
     ar = ck["args"]
     if ar.get("neg_eig"):
-        import shiki.v4.layers as _layers
+        import iyafai.v4.layers as _layers
         _layers.NEG_EIG = True
     voc = Vocab(json.load(open(os.path.join(a.run, "vocab.json"))))
     m = Looper(len(voc), ar["d"], ar["heads"], ar["enc"], ar["mod"], ar["mode"], ar["T"], ar.get("xnorm", False), ar.get("bcast", False)).to(a.device)

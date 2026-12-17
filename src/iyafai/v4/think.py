@@ -9,11 +9,11 @@ One model plays two roles on each problem:
 Baselines (--mode): nocot (answer directly, K=0, no teacher), cot (teacher only; eval generates steps).
 Eval: answer accuracy per family x difficulty, with K = 0..16 latents (test-time scaling).
 
-  PYTHONPATH=src .venv/bin/python -m shiki.v4.think --out artifacts/v4/think/codi --mode codi --minutes 120
+  PYTHONPATH=src .venv/bin/python -m iyafai.v4.think --out artifacts/v4/think/codi --mode codi --minutes 120
 """
 from __future__ import annotations
 
-SAVE_SEC = int(__import__("os").environ.get("SHIKI_SAVE_SEC", "300"))
+SAVE_SEC = int(__import__("os").environ.get("IYAFAI_SAVE_SEC", "300"))
 import argparse
 import json
 import math
@@ -321,7 +321,7 @@ def main():
                     "cur": cur.d, "final": final, "cfg": cfg.to_dict(), "args": vars(args)}, ckp + ".tmp")
         os.replace(ckp + ".tmp", ckp)
 
-    from shiki.softstart import ramp; ramp(args.device)                 # GPU load step from idle tripped the PSU
+    from iyafai.softstart import ramp; ramp(args.device)                 # GPU load step from idle tripped the PSU
     t0 = time.time() - elapsed
     last_save = time.time()
     while time.time() - t0 < args.minutes * 60:

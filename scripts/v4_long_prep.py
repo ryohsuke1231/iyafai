@@ -25,7 +25,7 @@ _V = None
 def _v():
     global _V
     if _V is None:
-        from shiki.v4.data import V64
+        from iyafai.v4.data import V64
         _V = V64()
     return _V
 

@@ -1,6 +1,6 @@
 """Is the loop model's thinking mechanical (template-bound) or a flexible internal representation?
 
-On an E-LOOP run (src/shiki/v4/loop.py) this measures, at test-time cycles 4/8/16/32 (teacher-forced exact match):
+On an E-LOOP run (src/iyafai/v4/loop.py) this measures, at test-time cycles 4/8/16/32 (teacher-forced exact match):
   seen     training styles (0, 1), EN+JA
   para     held-out paraphrase style 2 (same problems, wording never trained)
   ja/en    per language
@@ -21,9 +21,9 @@ import sys
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from shiki.v4 import ptasks as pt
-from shiki.v4.cart import Vocab
-from shiki.v4.loop import Looper, accuracy, batch, qend
+from iyafai.v4 import ptasks as pt
+from iyafai.v4.cart import Vocab
+from iyafai.v4.loop import Looper, accuracy, batch, qend
 
 CYC = (4, 8, 16, 32)
 
@@ -110,7 +110,7 @@ def main():
     ck = torch.load(os.path.join(a.run, "ckpt.pt"), map_location=a.device, weights_only=False)
     ar = ck["args"]
     if ar.get("neg_eig"):
-        import shiki.v4.layers as _layers
+        import iyafai.v4.layers as _layers
         _layers.NEG_EIG = True
     voc = Vocab(json.load(open(os.path.join(a.run, "vocab.json"))))
     m = Looper(len(voc), ar["d"], ar["heads"], ar["enc"], ar["mod"], ar["mode"], ar["T"], ar.get("xnorm", False),

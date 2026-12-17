@@ -1,4 +1,4 @@
-"""SHIKI main line: one model that keeps all modules on and keeps improving.
+"""iyafai main line: one model that keeps all modules on and keeps improving.
 
 Core: converted Qwen3.5 (weights transplanted, full vocab), top --train-layers layers trained (fp32 master), rest frozen.
 Modules (output zero-init -> start == base model):
@@ -12,7 +12,7 @@ Data: mix_v1_tok (16 HF sources, docs/DATA_SOURCES.md); optional KD from a teach
 Eval (task accuracy, every --eval-every): GSM8K / MGSM-ja direct answers after latent passes, JCommonsenseQA / MMLU
 by choice-label logits. Ablations on the same weights: table off, plan off, 0 latent passes.
 
-    python -m shiki.main --base Qwen/Qwen3.5-4B-Base --data /data/mix_v1_tok --out runs/main
+    python -m iyafai.main --base Qwen/Qwen3.5-4B-Base --data /data/mix_v1_tok --out runs/main
 """
 import argparse, json, math, os, random, re, signal, time
 import numpy as np
@@ -21,8 +21,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from tokenizers import Tokenizer
 
-from shiki.large import HashTable, Plan, ApicalMLP
-from shiki.retro import load_base
+from iyafai.large import HashTable, Plan, ApicalMLP
+from iyafai.retro import load_base
 
 IM_S, IM_E, EOT = 248045, 248046, 248044
 

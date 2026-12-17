@@ -21,7 +21,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.dirname(__file__))
-from shiki.v4.data import V64, Mix                  # noqa: E402
+from iyafai.v4.data import V64, Mix                  # noqa: E402
 from ric_build import Index, sources, EOS            # noqa: E402
 from ric_eval import load                            # noqa: E402
 from ric_qa import qa_pairs                          # noqa: E402
