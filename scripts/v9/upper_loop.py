@@ -192,6 +192,15 @@ def evaluate(model, data, rs, Ls, n, seed=123):
     return res
 
 
+def _softstart(device):
+    """PSU rule on the sub machine: ramp the GPU load from idle (shiki.softstart, needs PYTHONPATH=src)"""
+    try:
+        from iyafai.softstart import ramp
+    except ImportError:
+        return
+    ramp(device)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
@@ -224,6 +233,7 @@ def main():
     ap.add_argument("--mod", type=int, default=10)
     ap.add_argument("--inject", type=int, default=0, help=">0: input-injection loop with rank-N zero-init feedback (v3)")
     a = ap.parse_args()
+    _softstart(a.device)
     global MOD
     MOD = a.mod
     torch.manual_seed(a.seed); torch.set_num_threads(a.threads)

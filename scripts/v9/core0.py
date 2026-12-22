@@ -1,0 +1,169 @@
+"""v9 core v0: own small causal core + Qwen4 codec (frozen token embeddings, PCA768) + frozen Qwen4 Engram table
+(precomputed PCA256 features, injected at several blocks) + optional trainable hashed table + KD from teacher top-k
+(Qwen3.5-4B, same 248k vocab). Generator size is chosen for >=100 tok/s on K6 later (<= ~0.2B active).
+
+  python scripts/v9/core0.py --data ~/data/v9_qmix --feat eng4_0_40M.npy --topk t4b_0_40M --out ~/runs/v9/core0 \
+      --d 768 --layers 12 --heads 12 --seq 1024 --batch 8 --tokens 40e6
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from x_eng4_lm import Block, Inject  # noqa: E402
+
+
+class Core0(nn.Module):
+    def __init__(self, emb, V, d, L, heads, T, fdim=256, inject_at=(0, 4), hash_rows=0, nh=16, hash_dim=32):
+        super().__init__()
+        self.emb = nn.Embedding.from_pretrained(torch.from_numpy(emb), freeze=True)
+        self.inp = nn.Linear(emb.shape[1], d, bias=False)
+        self.pos = nn.Parameter(torch.randn(T, d) * 0.01)
+        self.blocks = nn.ModuleList(Block(d, heads) for _ in range(L))
+        self.norm = nn.RMSNorm(d); self.head = nn.Linear(d, V, bias=False)
+        self.inject_at = tuple(inject_at)
+        self.inj = nn.ModuleList(Inject(fdim, d) for _ in self.inject_at) if fdim else None
+        self.hash_rows = hash_rows; self.nh = nh
+        if hash_rows:
+            self.htab = nn.Embedding(nh * hash_rows, hash_dim); nn.init.normal_(self.htab.weight, std=0.02)
+            self.hinj = Inject(nh * hash_dim, d)
+
+    def forward(self, x, feat=None, hid=None, ckpt=False):
+        h = self.inp(self.emb(x)) + self.pos[: x.shape[1]]
+        gates = []
+        for i, b in enumerate(self.blocks):
+            h = torch.utils.checkpoint.checkpoint(b, h, use_reentrant=False) if ckpt else b(h)
+            if self.inj is not None and i in self.inject_at:
+                h, g = self.inj[self.inject_at.index(i)](h, feat); gates.append(g.mean())
+            if self.hash_rows and i == self.inject_at[0]:
+                off = torch.arange(self.nh, device=x.device) * self.hash_rows
+                h, _ = self.hinj(h, self.htab((hid % self.hash_rows) + off).flatten(-2))
+        return self.norm(h), gates
+
+
+def _softstart(device):
+    try:
+        from iyafai.softstart import ramp
+    except ImportError:
+        return
+    ramp(device)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True); ap.add_argument("--out", required=True)
+    ap.add_argument("--feat", default="eng4_0_40M.npy"); ap.add_argument("--val-feat", default="eng4_val.npy")
+    ap.add_argument("--topk", default="", help="dir with topk_ids.npy / topk_lp.npy aligned with train tokens")
+    ap.add_argument("--emb", default="q4emb768.npy")
+    ap.add_argument("--no-eng", action="store_true"); ap.add_argument("--hash-rows", type=int, default=0)
+    ap.add_argument("--inject-at", default="0,4")
+    ap.add_argument("--d", type=int, default=768); ap.add_argument("--layers", type=int, default=12); ap.add_argument("--heads", type=int, default=12)
+    ap.add_argument("--seq", type=int, default=1024); ap.add_argument("--batch", type=int, default=8)
+    ap.add_argument("--tokens", type=float, default=40e6); ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--kd-w", type=float, default=0.5); ap.add_argument("--kd-temp", type=float, default=1.0)
+    ap.add_argument("--eval-every", type=int, default=500); ap.add_argument("--device", default="cuda")
+    ap.add_argument("--ckpt", action="store_true", help="gradient checkpointing"); ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--resume", action="store_true"); ap.add_argument("--max-train", type=float, default=0)
+    a = ap.parse_args()
+    _softstart(a.device)
+    torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
+    D = a.data
+    E = np.load(os.path.join(D, a.emb)).astype(np.float32); vmap = np.load(os.path.join(D, a.emb.replace(".npy", "_vmap.npy")))
+    V = E.shape[0]; UNK = V - 1
+    tr = np.memmap(os.path.join(D, "train.u32"), np.uint32, "r"); va = np.memmap(os.path.join(D, "val.u32"), np.uint32, "r")
+    ftr = None if a.no_eng else np.load(os.path.join(D, a.feat), mmap_mode="r")
+    fva = None if a.no_eng else np.load(os.path.join(D, a.val_feat), mmap_mode="r")
+    ntr = len(ftr) if ftr is not None else len(tr)
+    tki = tkl = None
+    if a.topk:
+        tki = np.load(os.path.join(D, a.topk, "topk_ids.npy"), mmap_mode="r"); tkl = np.load(os.path.join(D, a.topk, "topk_lp.npy"), mmap_mode="r")
+        ntr = min(ntr, len(tki))
+    if a.max_train:
+        ntr = min(ntr, int(a.max_train))
+    eng = None
+    if a.hash_rows:
+        from eng4 import Engram4
+        eng = Engram4.__new__(Engram4)      # hashing only (no table needed)
+        m = np.load(os.path.join(D, "eng4_meta.npz")) if os.path.exists(os.path.join(D, "eng4_meta.npz")) else None
+        assert m is not None, "copy eng4_meta.npz into --data for --hash-rows"
+        eng.mult, eng.off, eng.vs = m["mult"], m["off"], m["vs"]; eng.ngram, eng.per, eng.eos = int(m["ngram"]), int(m["per"]), int(m["eos"])
+        eng.nh = (eng.ngram - 1) * eng.per
+    model = Core0(E, V, a.d, a.layers, a.heads, a.seq, fdim=0 if a.no_eng else 256,
+                  inject_at=[int(x) for x in a.inject_at.split(",")], hash_rows=a.hash_rows).to(a.device)
+    params = [p for p in model.parameters() if p.requires_grad]
+    print(f"trainable {sum(p.numel() for p in params)/1e6:.1f}M  vocab {V}  train tokens avail {ntr/1e6:.1f}M", flush=True)
+    steps = int(a.tokens // (a.batch * a.seq))
+    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.01, betas=(0.9, 0.95))
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1, (s + 1) / 200) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(s, steps) / steps))))
+    os.makedirs(a.out, exist_ok=True); ck = os.path.join(a.out, "ckpt.pt"); step0 = 0; log = []
+    if a.resume and os.path.exists(ck):
+        s = torch.load(ck, map_location="cpu", weights_only=False)
+        model.load_state_dict(s["model"], strict=False); opt.load_state_dict(s["opt"]); sched.load_state_dict(s["sched"])
+        step0 = s["step"]; log = s["log"]; rng = np.random.default_rng(a.seed + step0); print("resumed", step0, flush=True)
+
+    def get(arr, farr, starts, with_kd):
+        x = np.stack([arr[s: s + a.seq + 1] for s in starts]).astype(np.int64)
+        xt = torch.from_numpy(vmap[x]).to(a.device)
+        f = hid = kd = None
+        if farr is not None:
+            f = torch.from_numpy(np.stack([farr[s: s + a.seq] for s in starts]).astype(np.float32)).to(a.device)
+        if eng is not None:
+            hid = torch.from_numpy(np.stack([eng.row_ids(arr[max(0, s - 2): s + a.seq].astype(np.int64))[s - max(0, s - 2):]
+                                             for s in starts])).to(a.device)
+        if with_kd and tki is not None:
+            ki = vmap[np.stack([tki[s: s + a.seq] for s in starts]).astype(np.int64)]
+            kl = np.stack([tkl[s: s + a.seq] for s in starts]).astype(np.float32)
+            kd = (torch.from_numpy(ki).to(a.device), torch.from_numpy(kl).to(a.device))
+        return xt[:, :-1], xt[:, 1:], f, hid, kd
+
+    def evaluate():
+        model.eval(); tot = 0.0; n = 0
+        with torch.no_grad(), torch.autocast(a.device, dtype=torch.bfloat16, enabled=a.device == "cuda"):
+            for s0 in range(0, len(va) - a.seq - 1, (len(va) - a.seq - 1) // 48)[:48]:
+                x, y, f, hid, _ = get(va, fva, [s0], False)
+                h, _ = model(x, f, hid)
+                tot += F.cross_entropy(model.head(h).float().reshape(-1, V), y.reshape(-1), reduction="sum").item(); n += y.numel()
+        model.train(); return tot / n
+
+    t0 = time.time(); last_save = time.time()
+    for step in range(step0 + 1, steps + 1):
+        starts = rng.integers(0, ntr - a.seq - 2, a.batch)
+        x, y, f, hid, kd = get(tr, ftr, starts, True)
+        with torch.autocast(a.device, dtype=torch.bfloat16, enabled=a.device == "cuda"):
+            h, gates = model(x, f, hid, ckpt=a.ckpt)
+            lg = model.head(h).float()
+        lsm = torch.log_softmax(lg, -1); del lg                                     # one log_softmax for CE and KD (memory)
+        ce = -lsm.gather(-1, y[..., None]).mean()
+        loss = ce; kdl = torch.zeros(())
+        if kd is not None and a.kd_w > 0:
+            ki, kl = kd
+            valid = ki != UNK
+            pt = torch.softmax(kl / a.kd_temp + torch.where(valid, 0.0, -1e4), -1)       # teacher over its top-k (student vocab)
+            kdl = -(pt * lsm.gather(-1, ki)).sum(-1).mean()
+            loss = (1 - a.kd_w) * ce + a.kd_w * kdl
+        opt.zero_grad(set_to_none=True); loss.backward()
+        torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step(); sched.step()
+        if step % 50 == 0:
+            gm = [round(float(g.detach()), 3) for g in gates]
+            print(f"step {step}/{steps} ce {ce.item():.3f} kd {kdl.item():.3f} gates {gm} {(time.time()-t0)/(step-step0):.2f}s/step", flush=True)
+        if step % a.eval_every == 0 or step == steps:
+            v = evaluate(); log.append({"step": step, "val_ce": v, "tokens": step * a.batch * a.seq}); print(f"step {step} val_ce {v:.4f}", flush=True)
+            json.dump({"args": vars(a), "log": log}, open(os.path.join(a.out, "result.json"), "w"), indent=1)
+        if time.time() - last_save > 300 or step == steps:
+            torch.save({"model": {k: v for k, v in model.state_dict().items() if not k.startswith("emb.")}, "opt": opt.state_dict(),
+                        "sched": sched.state_dict(), "step": step, "log": log, "args": vars(a)}, ck + ".tmp")
+            os.replace(ck + ".tmp", ck); last_save = time.time()
+
+
+if __name__ == "__main__":
+    main()

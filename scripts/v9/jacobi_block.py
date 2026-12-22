@@ -129,6 +129,15 @@ def evaluate(lm, va, a, mask_id, n_seq, rnd, taus=(None, 0.9, 0.7)):
     return res
 
 
+def _softstart(device):
+    """PSU rule on the sub machine: ramp the GPU load from idle (shiki.softstart, needs PYTHONPATH=src)"""
+    try:
+        from iyafai.softstart import ramp
+    except ImportError:
+        return
+    ramp(device)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True); ap.add_argument("--data", required=True)
@@ -142,6 +151,7 @@ def main():
     ap.add_argument("--ar-w", type=float, default=1.0, help="weight of normal AR loss on the prefix")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
+    _softstart(a.device)
     torch.manual_seed(a.seed); rnd = random.Random(a.seed)
     tok, lm = load_lm(a.model, a.device)
     tr = np.memmap(os.path.join(a.data, "train.u32"), np.uint32, "r")

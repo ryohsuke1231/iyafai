@@ -17,8 +17,30 @@ P1 = D + "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf"
 P2 = D + "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf"
 
 
+KV_IQ4NL = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], dtype=np.float32)
+
+
+def deq_iq4nl(raw):
+    """raw [N, 72] uint8 (128 values = 4 blocks of {fp16 d, 16 bytes of nibbles}) -> [N, 128] float32"""
+    N = raw.shape[0]
+    b = raw.reshape(N, 4, 18)
+    d = b[:, :, :2].copy().view(np.float16).astype(np.float32)          # [N,4,1]
+    q = b[:, :, 2:]
+    lo = KV_IQ4NL[q & 0x0F]; hi = KV_IQ4NL[q >> 4]                       # [N,4,16] each
+    return (np.concatenate([lo, hi], -1) * d).reshape(N, 128)
+
+
 class Engram4:
-    def __init__(self, with_value=True):
+    def __init__(self, with_value=True, meta=None, table=None):
+        if meta is not None:          # portable mode: small npz (hashes + value proj) + raw GGUF shard 2
+            m = np.load(meta)
+            self.mult, self.off, self.vs = m["mult"], m["off"], m["vs"]
+            self.ngram, self.per, self.eos = int(m["ngram"]), int(m["per"]), int(m["eos"])
+            self.nh = (self.ngram - 1) * self.per
+            self.row_bytes, self.data_off = int(m["row_bytes"]), int(m["data_off"])
+            self.fd = os.open(table, os.O_RDONLY); self.ttype = None
+            self.W = m["W"].astype(np.float32) if with_value else None
+            return
         from gguf import GGUFReader
         r1 = GGUFReader(P1)
         f = r1.fields
@@ -87,10 +109,9 @@ class Engram4:
         return out[inv]
 
     def rows(self, ids):
-        from gguf import quants
         flat = ids.reshape(-1)
         raw = self.gather(flat)
-        return quants.dequantize(raw, self.ttype).reshape(*ids.shape, -1).astype(np.float32)  # [T, nh, 128]
+        return deq_iq4nl(raw).reshape(*ids.shape, -1)  # [T, nh, 128]
 
     def emb(self, toks):
         ids = self.row_ids(toks)
@@ -105,10 +126,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--test")
     ap.add_argument("--featurize"); ap.add_argument("--out"); ap.add_argument("--dim", type=int, default=256)
-    ap.add_argument("--limit", type=int, default=0); ap.add_argument("--chunk", type=int, default=65536)
+    ap.add_argument("--limit", type=int, default=0); ap.add_argument("--start", type=int, default=0); ap.add_argument("--chunk", type=int, default=65536)
     ap.add_argument("--proj", default="", help="npy [2048,dim] projection; computed by PCA on a sample if missing")
+    ap.add_argument("--meta", default=""); ap.add_argument("--table", default="")
     a = ap.parse_args()
-    E = Engram4(with_value=True)
+    E = Engram4(with_value=True, meta=a.meta or None, table=a.table or None)
     if a.test:
         from transformers import AutoTokenizer
         tok = AutoTokenizer.from_pretrained(os.path.expanduser("~/hf/Qwen3.5-0.8B"))
@@ -123,7 +145,7 @@ def main():
         return
     if a.featurize:
         tr = np.memmap(a.featurize, np.uint32, "r")
-        n = a.limit or len(tr)
+        n = a.limit or len(tr); s0 = a.start
         eos = E.eos
         if a.proj and os.path.exists(a.proj):
             Pm = np.load(a.proj)
@@ -139,16 +161,22 @@ def main():
             ev = (S[: a.dim] ** 2).sum() / (S ** 2).sum()
             print(f"PCA {a.dim}: explained {ev:.3f}", flush=True)
             np.save(a.out + ".proj.npy", Pm)
-        out = np.lib.format.open_memmap(a.out, mode="w+", dtype=np.float16, shape=(n, a.dim))
+        resume = os.path.exists(a.out)
+        out = np.lib.format.open_memmap(a.out, mode="r+" if resume else "w+", dtype=np.float16, shape=(n - s0, a.dim))
+        done = 0
+        if resume:            # resume: skip leading chunks that are already written (non-zero last row of the chunk)
+            while done < n - s0 and np.any(out[min(n - s0, done + a.chunk) - 1] != 0):
+                done += a.chunk
+            print("resume at", done, flush=True)
         t0 = time.time()
-        for s in range(0, n, a.chunk):
+        for s in range(s0 + done, n, a.chunk):
             e = min(n, s + a.chunk)
             st = max(0, s - 2)           # context of 2 previous tokens (EOS resets handled inside)
             toks = tr[st:e].astype(np.int64)
             v = E.value(toks)[s - st:]
-            out[s:e] = (v @ Pm).astype(np.float16)
+            out[s - s0:e - s0] = (v @ Pm).astype(np.float16)
             if (s // a.chunk) % 16 == 0:
-                print(f"{e}/{n} {(e)/(time.time()-t0):.0f} tok/s", flush=True)
+                print(f"{e}/{n} {(e - s0 - done)/(time.time()-t0):.0f} tok/s", flush=True)
         out.flush()
 
 

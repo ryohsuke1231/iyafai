@@ -55,43 +55,48 @@ class Inject(nn.Module):
 
 
 class LM(nn.Module):
-    def __init__(self, emb, V, arm, d=512, L=6, heads=8, T=512, fdim=256, hash_rows=65536, hash_dim=32, nh=16):
+    def __init__(self, emb, V, arm, d=512, L=6, heads=8, T=512, fdim=256, hash_rows=65536, hash_dim=32, nh=16, inject_at=(0,)):
         super().__init__()
+        self.inject_at = tuple(inject_at)
         self.emb = nn.Embedding.from_pretrained(torch.from_numpy(emb), freeze=True)
         self.inp = nn.Linear(emb.shape[1], d, bias=False)
         self.pos = nn.Parameter(torch.zeros(T, d)); nn.init.normal_(self.pos, std=0.01)
         self.blocks = nn.ModuleList(Block(d, heads) for _ in range(L))
         self.norm = nn.RMSNorm(d); self.head = nn.Linear(d, V, bias=False)
         self.arm = arm
-        if arm == "eng":
+        if arm in ("eng", "both"):
             self.inj = Inject(fdim, d)
-        elif arm == "hash":
+            self.inj_more = nn.ModuleList(Inject(fdim, d) for _ in self.inject_at[1:])
+        if arm in ("hash", "both"):
             self.htab = nn.Embedding(nh * hash_rows, hash_dim); nn.init.normal_(self.htab.weight, std=0.02)
             self.hash_rows = hash_rows; self.nh = nh
-            self.inj = Inject(nh * hash_dim, d)
+            self.inj2 = Inject(nh * hash_dim, d)
 
     def forward(self, x, feat=None, hid=None):
         h = self.inp(self.emb(x)) + self.pos[: x.shape[1]]
         g = None
         for i, b in enumerate(self.blocks):
             h = b(h)
-            if i == 0 and self.arm == "eng":
+            if i == self.inject_at[0] and self.arm in ("eng", "both"):
                 h, g = self.inj(h, feat)
-            elif i == 0 and self.arm == "hash":
+            elif i in self.inject_at[1:] and self.arm in ("eng", "both"):
+                h, _ = self.inj_more[self.inject_at.index(i) - 1](h, feat)
+            if i == 0 and self.arm in ("hash", "both"):
                 off = torch.arange(self.nh, device=x.device) * self.hash_rows
                 f = self.htab((hid % self.hash_rows) + off).flatten(-2)
-                h, g = self.inj(h, f)
+                h, g = self.inj2(h, f)
         return self.head(self.norm(h)), g
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arm", choices=["base", "eng", "hash"], required=True)
+    ap.add_argument("--arm", choices=["base", "eng", "hash", "both"], required=True)
     ap.add_argument("--data", required=True); ap.add_argument("--emb", required=True)
     ap.add_argument("--out", required=True); ap.add_argument("--device", default="cuda")
     ap.add_argument("--seq", type=int, default=512); ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--steps", type=int, default=1400); ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--eval-every", type=int, default=200); ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--inject-at", default="0", help="block indices after which the table is injected (eng arms)")
     a = ap.parse_args()
     torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
     E = np.load(a.emb)                                   # [Vused+1, 512] frozen
@@ -99,15 +104,15 @@ def main():
     tr = np.memmap(os.path.join(a.data, "train.u32"), np.uint32, "r")
     va = np.memmap(os.path.join(a.data, "val.u32"), np.uint32, "r")
     ftr = fva = None
-    if a.arm == "eng":
+    if a.arm in ("eng", "both"):
         ftr = np.load(os.path.join(a.data, "eng4_train.npy"), mmap_mode="r")
         fva = np.load(os.path.join(a.data, "eng4_val.npy"), mmap_mode="r")
     eng = None
-    if a.arm == "hash":
+    if a.arm in ("hash", "both"):
         from eng4 import Engram4
         eng = Engram4(with_value=False)
     V = E.shape[0]
-    model = LM(E.astype(np.float32), V, a.arm, T=a.seq).to(a.device)
+    model = LM(E.astype(np.float32), V, a.arm, T=a.seq, inject_at=[int(x) for x in a.inject_at.split(",")]).to(a.device)
     ntrain = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"arm {a.arm} trainable {ntrain/1e6:.1f}M vocab {V}", flush=True)
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a.lr, weight_decay=0.01)
@@ -150,6 +155,7 @@ def main():
             v = evaluate(); log.append({"step": step, "val_ce": v}); print(f"step {step} val_ce {v:.4f}", flush=True)
             os.makedirs(a.out, exist_ok=True)
             json.dump({"args": vars(a), "log": log}, open(os.path.join(a.out, "result.json"), "w"), indent=1)
+    torch.save({k: v for k, v in model.state_dict().items() if not k.startswith("emb.")}, os.path.join(a.out, "model.pt"))
 
 
 if __name__ == "__main__":

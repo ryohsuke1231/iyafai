@@ -56,9 +56,32 @@ NOVEL = {  # never used in training; written to differ in wording and word order
 }
 
 
+TRAIN_TMPL = 2
+EXTRA = {}   # op -> lang -> list of callables (generated phrasings, train only)
+PH = {"set": ("r", "c"), "add": ("r", "c"), "sub": ("r", "c"), "mul": ("r", "c"), "copy": ("s", "d"), "addv": ("r", "d")}
+
+
+# key words of the NOVEL test phrasings: generated training phrasings containing any of them are dropped (keeps the test novel)
+NOVEL_KEYS = ["put", "is now", "assign", "bump", "raise", "gets", "more", "take", "away", "lower", "reduce", "scale", "bigger",
+              "multiplied", "equal", "duplicate", "takes the value", "grows", "value of",
+              "入れ", "値を", "変え", "代入", "大きく", "プラス", "加算", "小さく", "マイナス", "減算", "乗じ", "乗算", "写", "等し", "分だけ", "へ"]
+
+
+def load_templates(path):
+    d = json.load(open(path, encoding="utf-8"))
+    for op, langs in d.items():
+        a1, a2 = PH[op]
+        for lang, ts in langs.items():
+            ts = [t for t in ts if not any(k in t.lower() for k in NOVEL_KEYS)]
+            print(f"templates {op} {lang}: {len(ts)} kept", flush=True)
+            EXTRA.setdefault(op, {})[lang] = [
+                (lambda t, a1=a1, a2=a2: (lambda u, v: t.replace("{" + a1 + "}", u).replace("{" + a2 + "}", v)))(t) for t in ts]
+
+
 def pick(rng, op, lang, split):
     if split == "train":
-        return T[op][lang][rng.randrange(2)]
+        pool = T[op][lang][:TRAIN_TMPL] + EXTRA.get(op, {}).get(lang, [])
+        return pool[rng.randrange(len(pool))]
     if split == "held":
         return T[op][lang][2]
     return rng.choice(NOVEL[op][lang])
@@ -93,11 +116,16 @@ def gen_program(rng, L, split):
 class PreEncoder(nn.Module):
     """frozen LM; per-line mean pool of layers la, lb over the line's tokens (in program context)"""
 
-    def __init__(self, path, device, layers=(8, 16)):
+    def __init__(self, path, device, layers=(8, 16), load4bit=False):
         super().__init__()
         from transformers import AutoModelForCausalLM, AutoTokenizer
         self.tok = AutoTokenizer.from_pretrained(path)
-        self.lm = AutoModelForCausalLM.from_pretrained(path, dtype=torch.bfloat16).to(device).eval()
+        if load4bit:
+            from transformers import BitsAndBytesConfig
+            q = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_quant_type="nf4")
+            self.lm = AutoModelForCausalLM.from_pretrained(path, quantization_config=q, device_map=device).eval()
+        else:
+            self.lm = AutoModelForCausalLM.from_pretrained(path, dtype=torch.bfloat16).to(device).eval()
         for p in self.lm.parameters():
             p.requires_grad_(False)
         self.layers = layers; self.dev = device
@@ -206,6 +234,15 @@ def evaluate(enc, wb, dev, n=128, Ls=(2, 4, 8, 12, 16, 24, 32)):
     wb.train(); return res
 
 
+def _softstart(device):
+    """PSU rule on the sub machine: ramp the GPU load from idle (shiki.softstart, needs PYTHONPATH=src)"""
+    try:
+        from iyafai.softstart import ramp
+    except ImportError:
+        return
+    ramp(device)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--enc", choices=["pre", "char"], default="pre")
@@ -215,10 +252,18 @@ def main():
     ap.add_argument("--lr", type=float, default=2e-3); ap.add_argument("--device", default="cuda")
     ap.add_argument("--out", required=True); ap.add_argument("--eval-every", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=0); ap.add_argument("--eval-n", type=int, default=128)
+    ap.add_argument("--train-tmpl", type=int, default=2, help="templates per op used in training (3 = also the held-out one)")
+    ap.add_argument("--load4bit", action="store_true")
+    ap.add_argument("--templates", default="", help="json of generated phrasings added to training")
     a = ap.parse_args()
+    global TRAIN_TMPL
+    TRAIN_TMPL = a.train_tmpl
+    if a.templates:
+        load_templates(a.templates)
+    _softstart(a.device)
     torch.manual_seed(a.seed); rng = random.Random(a.seed)
     if a.enc == "pre":
-        enc = PreEncoder(a.model, a.device, tuple(int(x) for x in a.layers.split(",")))
+        enc = PreEncoder(a.model, a.device, tuple(int(x) for x in a.layers.split(",")), a.load4bit)
         params = []
     else:
         enc = CharEncoder().to(a.device); params = list(enc.parameters())
