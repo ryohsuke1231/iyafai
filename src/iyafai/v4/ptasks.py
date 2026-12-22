@@ -203,6 +203,65 @@ FAMILIES = {"chain": chain, "track": track, "arith": arith, "word": word}
 TEST_FAMILIES = {"combo": combo}
 
 
+INV_ITEMS = {"en": ["cup", "key", "pen", "hat", "book", "ball", "coin", "ring", "map", "bell"],
+             "ja": ["カップ", "鍵", "ペン", "帽子", "本", "ボール", "コイン", "指輪", "地図", "鈴"]}
+
+
+def inv(rng, d, lang, style=0):
+    """E-NOTE long-horizon state task (2026-12-17): three boxes, d events (move / put in / take out), then
+    "what is in box X?". Two kinds of notes: steps = full board after each event ("1: cup key | 2: - | 3: pen"),
+    ex["log"] = one change per event ("key 1>3"). Answer = the box's items in a fixed order ("-" if empty)."""
+    st = style.__index__() % 2
+    names = INV_ITEMS[lang]
+    order = {n: i for i, n in enumerate(names)}
+    boxes = {"1": [], "2": [], "3": []}
+    pool = rng.sample(names, len(names))
+    for i, it in enumerate(pool[:5]):
+        boxes["123"[i % 3] if i < 3 else rng.choice("123")].append(it)
+    spare = pool[5:]
+    show = lambda b: " ".join(sorted(boxes[b], key=order.get)) or "-"
+    board = lambda: " | ".join(f"{b}: {show(b)}" for b in "123")
+    if lang == "en":
+        first = " ".join(f"Box {b} has {' and '.join(boxes[b])}." for b in "123")
+    else:
+        first = " ".join(f"箱{b}には{'と'.join(boxes[b])}がある。" for b in "123")
+    sents, steps, log = [first], [], []
+    for _ in range(d):
+        n_items = sum(len(v) for v in boxes.values())
+        kinds = ["move"] * 3 + (["put"] if spare and n_items < 7 else []) + (["take"] if n_items > 3 else [])
+        k = rng.choice(kinds)
+        if k == "move":
+            src = rng.choice([b for b in "123" if boxes[b]])
+            dst = rng.choice([b for b in "123" if b != src])
+            it = rng.choice(boxes[src]); boxes[src].remove(it); boxes[dst].append(it)
+            sents.append([f"Move the {it} from {src} to {dst}.", f"The {it} goes from box {src} to box {dst}."][st] if lang == "en"
+                         else [f"{it}を{src}から{dst}へ移す。", f"{it}が箱{src}から箱{dst}へ行く。"][st])
+            log.append(f"{it} {src}>{dst}")
+        elif k == "put":
+            dst = rng.choice("123"); it = spare.pop(); boxes[dst].append(it)
+            sents.append([f"Put a {it} in {dst}.", f"A {it} is added to box {dst}."][st] if lang == "en"
+                         else [f"{it}を{dst}に入れる。", f"箱{dst}に{it}が加わる。"][st])
+            log.append(f"+{it} {dst}")
+        else:
+            src = rng.choice([b for b in "123" if boxes[b]])
+            it = rng.choice(boxes[src]); boxes[src].remove(it); spare.insert(0, it)
+            sents.append([f"Take the {it} out of {src}.", f"The {it} is removed from box {src}."][st] if lang == "en"
+                         else [f"{it}を{src}から取り出す。", f"箱{src}から{it}がなくなる。"][st])
+            log.append(f"-{it} {src}")
+        steps.append(board())
+    q_box = rng.choice("123")
+    q = (f" What is in box {q_box}?" if lang == "en" else f" 箱{q_box}に入っているのは？")
+    return " ".join(sents) + q, steps, show(q_box), log
+
+
+from .procs import proc, proc_pair, proc_long, proc_para, proc_def, proc_newop      # noqa: E402  (E-INTERP-NL)
+EXTRA_FAMILIES = {"inv": inv, "proc": proc, "proc_pair": proc_pair, "proc_long": proc_long, "proc_para": proc_para,
+                  "proc_def": proc_def, "proc_newop": proc_newop}
+from .apis import api, api_held      # noqa: E402  (E-INTERP-API)
+from .apis import api_shuf      # noqa: E402
+EXTRA_FAMILIES.update({"api": api, "api_held": api_held, "api_shuf": api_shuf})
+
+
 # Training-time surface variety (2026-12-15, after flex: seen 0.48 vs held-out paraphrase 0.08 = template-bound).
 #   mix     every sentence draws its own training style (whole-problem templates can no longer be memorised)
 #   filler  probability of one content-free sentence inserted at a random sentence boundary
@@ -317,11 +376,12 @@ def _restructure(fam, q, lang):
 def make(rng, fam: str, d: int, lang: str | None = None, style: int | None = None) -> dict:
     lang = lang or rng.choice(["en", "ja"])
     train = style is None
+    extra_log = None
     if train and SURFACE["mix"]:
         style = _MixStyle(rng)
     elif train:
         style = rng.choice(TRAIN_STYLES)
-    f = FAMILIES.get(fam) or TEST_FAMILIES[fam]
+    f = FAMILIES.get(fam) or TEST_FAMILIES.get(fam) or EXTRA_FAMILIES[fam]
     if style in (NOVEL_STYLE, NOVEL_REAL) or (train and SURFACE["novel"] > 0 and fam in ("arith", "word")
                                               and rng.random() < SURFACE["novel"]):
         q, steps, a = novel(rng, fam, d, lang, held=style == NOVEL_STYLE, real=style == NOVEL_REAL)
@@ -329,10 +389,16 @@ def make(rng, fam: str, d: int, lang: str | None = None, style: int | None = Non
         q, steps, a = f(rng, d, lang, rng.choice(TRAIN_STYLES))
         q = _restructure(fam, q, lang)
     else:
-        q, steps, a = f(rng, d, lang, style)
+        out = f(rng, d, lang, style)
+        q, steps, a = out[:3]
+        if len(out) > 3:
+            extra_log = out[3]
     if train and SURFACE["filler"] > 0 and rng.random() < SURFACE["filler"]:
         q = _add_filler(rng, q, lang)
-    return {"fam": fam, "d": d, "lang": lang, "style": style if isinstance(style, int) else -1, "q": q, "steps": steps, "a": a}
+    ex = {"fam": fam, "d": d, "lang": lang, "style": style if isinstance(style, int) else -1, "q": q, "steps": steps, "a": a}
+    if extra_log is not None:
+        ex["log"] = extra_log
+    return ex
 
 
 class Curriculum:

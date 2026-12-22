@@ -455,7 +455,7 @@ def main():
         os.replace(ckp + ".tmp", ckp)
 
     step, elapsed = 0, 0.0
-    if os.path.exists(ckp):                          # resume (pause / SIGTERM on the secondary PC)
+    if os.path.exists(ckp):                          # resume (pause / SIGTERM on the worker PC)
         ck = torch.load(ckp, map_location=DEV, weights_only=False)
         if ck.get("final"):
             print("already finished", flush=True)

@@ -69,6 +69,14 @@ class Lin(nn.Module):
         w = self.weight
         if not self.ternary:
             return w
+        if not self.training and not torch.is_grad_enabled():        # inference: quantize once, reuse every token
+            c = getattr(self, "_qcache", None)
+            if c is not None and c[0] is w and c[1] == w._version and c[2] == w.device:
+                return c[3]
+            s = w.abs().mean().clamp(min=1e-5)
+            wq = (w / s).round().clamp(-1, 1) * s
+            self._qcache = (w, w._version, w.device, wq)
+            return wq
         s = w.abs().mean().clamp(min=1e-5)
         wq = (w / s).round().clamp(-1, 1) * s
         return w + (wq - w).detach()

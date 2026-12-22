@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from tokenizers import Tokenizer
 
-DATA = os.environ.get("V4_DATA", "data/mix_v1_k64")
+DATA = os.environ.get("V4_DATA", "data/data/mix_v1_k64")
 TOKP = os.path.join(os.path.dirname(__file__), "..", "..", "..", "artifacts", "c1", "data", "tokenizer.json")
 
 # relative sampling weight per source (1.0 = proportional to its size). Skill-dense data is up-weighted.
@@ -22,6 +22,10 @@ WEIGHTS = {"fineweb_edu": 0.6, "fineweb2_ja": 0.8, "openthoughts": 0.7, "smoltal
 class Mix:
     def __init__(self, root: str = DATA, val_frac: float = 0.002, seed: int = 0):
         meta = json.load(open(os.path.join(root, "meta.json")))
+        weights = dict(WEIGHTS)
+        wfile = os.path.join(root, "weights.json")
+        if os.path.exists(wfile):
+            weights.update(json.load(open(wfile)))
         self.src, self.tok, self.mask, w = [], [], [], []
         for n in sorted(meta):
             p = os.path.join(root, f"{n}.u16")
@@ -31,7 +35,7 @@ class Mix:
             self.src.append(n)
             self.tok.append(t)
             self.mask.append(np.memmap(os.path.join(root, f"{n}.m8"), np.uint8, "r"))
-            w.append(len(t) * WEIGHTS.get(n, 1.0))
+            w.append(len(t) * weights.get(n, 1.0))
         # long-document-only sources (scripts/v4_long_prep.py -> <root>/long): never in random windows (weight 0),
         # only in long-document rows (batch(long_frac=...)), weighted per source by LONG_WEIGHTS
         lroot = os.path.join(root, "long")

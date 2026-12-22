@@ -257,6 +257,117 @@ class MemTable:
             self.acc[i:i + step] = torch.from_numpy(np.ascontiguousarray(A[i:i + step])).to(self.device)
 
 
+class SSDTable:
+    """Read-only value table served from SSD (np.memmap of values.bf16.npy), for machines whose RAM/VRAM cannot hold it
+    (design §SSD). Rows are deduplicated per call and copied to the compute device; the OS page cache keeps hot rows in RAM.
+    Frozen: backward gives dw (for the small MemLayer parameters) but records no table update."""
+
+    def __init__(self, d: str, device="cuda", hot_rows: int | None = None, threads: int = 16):
+        i8 = os.path.join(d, "values.i8.npy")
+        self.int8 = os.path.exists(i8) and os.environ.get("IYAFAI_MEM_BF16") != "1"
+        if self.int8:                      # per-row absmax int8 (build_int8): half the bytes, no measurable loss
+            self.mm = np.load(i8, mmap_mode="r")
+            self.scale = torch.from_numpy(np.load(os.path.join(d, "scale.f32.npy")))
+        else:
+            self.mm = np.load(os.path.join(d, "values.bf16.npy"), mmap_mode="r")
+        self.N, self.dv = self.mm.shape
+        self.n_keys = int(round(self.N ** 0.5))
+        self.device = device
+        self.pending: list = []
+        self.frozen = True
+        self.read_rows = self.hot_hits = 0
+        hot_rows = int(os.environ.get("IYAFAI_MEM_HOT", 0)) if hot_rows is None else hot_rows
+        self.slot = None
+        to_gpu = os.environ.get("IYAFAI_MEM_GPU") == "1" and str(device).startswith("cuda")
+        if hot_rows:                       # RAM-resident hot rows: most-read rows (counts.npy) else largest AdaGrad accumulator
+            cp = os.path.join(d, "counts.npy")
+            pop = np.load(cp) if os.path.exists(cp) else np.load(os.path.join(d, "acc.f32.npy"), mmap_mode="r")
+            hot = np.sort(np.argpartition(-np.asarray(pop), hot_rows)[:hot_rows])
+            self.slot = np.full(self.N, -1, np.int32)
+            self.slot[hot] = np.arange(hot_rows, dtype=np.int32)
+            tdt = torch.int8 if self.mm.dtype == np.int8 else torch.int16
+            if to_gpu:                     # straight into VRAM in chunks (no full copy in RAM; WSL has 10 GB)
+                self.hot = torch.zeros(hot_rows + 1, self.dv, dtype=tdt, device=device)     # last row = zero (misses)
+                for i in range(0, hot_rows, 1 << 16):
+                    j = min(hot_rows, i + (1 << 16))
+                    self.hot[i:j] = torch.from_numpy(np.ascontiguousarray(self.mm[hot[i:j]]).view(
+                        np.int8 if tdt == torch.int8 else np.int16)).to(device)
+            else:
+                buf = np.empty((hot_rows, self.dv), self.mm.dtype)
+                for i in range(0, hot_rows, 1 << 16):
+                    buf[i:i + (1 << 16)] = self.mm[hot[i:i + (1 << 16)]]
+                self.hot = torch.from_numpy(buf)
+        from concurrent.futures import ThreadPoolExecutor
+        self.pool = ThreadPoolExecutor(threads)
+        self.gpu = None
+        if self.slot is not None and to_gpu:
+            # hot-only on the GPU: hot rows (int8) + slot map live in VRAM; misses read as zero; no CPU round trip
+            assert os.environ.get("IYAFAI_MEM_HOT_ONLY") == "1", "IYAFAI_MEM_GPU needs IYAFAI_MEM_HOT_ONLY=1"
+            H = self.hot.shape[0] - 1
+            sc = self.scale[torch.from_numpy(hot)] if self.int8 else None
+            self.gpu = dict(slot=torch.from_numpy(self.slot).to(device), hot=self.hot,
+                            scale=None if sc is None else torch.cat([sc, torch.zeros(1)]).to(device), H=H)
+            self.hot, self.slot = None, None
+
+    def bytes(self):
+        return 0
+
+    def fetch(self, rows):
+        """rows (M,K) int64 on any device -> (M,K,dv) bf16 on self.device."""
+        r = rows.reshape(-1).cpu().numpy()
+        u, inv = np.unique(r, return_inverse=True)
+        self.read_rows += len(u)
+        out = np.empty((len(u), self.dv), self.mm.dtype)
+        miss = np.arange(len(u))
+        if self.slot is not None:
+            sl = self.slot[u]
+            h = sl >= 0
+            self.hot_hits += int(h.sum())
+            out[h] = self.hot[torch.from_numpy(sl[h])].numpy()
+            miss = np.nonzero(~h)[0]
+        if len(miss) and os.environ.get("IYAFAI_MEM_HOT_ONLY") == "1":    # approximation: rows outside the hot set read as 0
+            out[miss] = 0
+            miss = miss[:0]
+        if len(miss):                      # parallel page-ins (NVMe needs queue depth; one thread gives ~16 MB/s)
+            parts = np.array_split(miss, min(len(miss), 64))
+            def rd(ix):
+                out[ix] = self.mm[u[ix]]
+            list(self.pool.map(rd, parts))
+        if self.int8:
+            V = (torch.from_numpy(out).to(rows.device).float()
+                 * self.scale[torch.from_numpy(u)].to(rows.device)[:, None]).to(torch.bfloat16)
+        else:
+            V = torch.from_numpy(out.view(np.int16)).view(torch.bfloat16).to(rows.device)
+        return V, torch.from_numpy(inv.astype(np.int64)).to(rows.device).view(rows.shape)
+
+    def fetch_gpu(self, rows):
+        g = self.gpu
+        sl = g["slot"][rows.reshape(-1)]
+        sl = torch.where(sl < 0, torch.full_like(sl, g["H"]), sl).long()
+        self.read_rows += sl.numel()
+        u, inv = torch.unique(sl, return_inverse=True)
+        V = g["hot"][u]
+        V = (V.float() * g["scale"][u][:, None]).to(torch.bfloat16) if g["scale"] is not None else V.view(torch.bfloat16)
+        return V, inv.view(rows.shape)
+
+    def bag(self, rows, w):
+        """sum_j w[m,j] V[rows[m,j]] without materialising (M,K,dv): gather unique rows once, then a bag over them."""
+        V, inv = self.fetch_gpu(rows) if self.gpu is not None else self.fetch(rows)
+        if _bag_fwd_kernel is not None and rows.is_cuda:
+            M, K = rows.shape
+            out = torch.empty(M, self.dv, dtype=torch.bfloat16, device=rows.device)
+            _bag_fwd_kernel[(M,)](V, inv.contiguous(), w.float().contiguous(), out, K, self.dv,
+                                  BD=triton.next_power_of_2(self.dv))
+            return out, V, inv
+        return F.embedding_bag(inv, V, per_sample_weights=w.to(V.dtype), mode="sum"), V, inv
+
+    def step(self, lr=None):
+        self.pending.clear()
+
+    def stats(self):
+        return {"rows": self.read_rows, "hot_frac": round(self.hot_hits / max(1, self.read_rows), 3)}
+
+
 class _Gather(torch.autograd.Function):
     """out[m] = sum_j w[m,j] V[rows[m,j]]; backward returns dw and records the value gradient in the table."""
 
@@ -266,6 +377,10 @@ class _Gather(torch.autograd.Function):
         ctx.save_for_backward(w, rows)
         ctx.tid = table_id
         M, K = rows.shape
+        if isinstance(tab, SSDTable):
+            out, V, inv = tab.bag(rows, w)
+            ctx.ssd = (V, inv)
+            return out
         if _bag_fwd_kernel is not None and rows.is_cuda:
             out = torch.empty(M, tab.dv, dtype=torch.bfloat16, device=rows.device)
             _bag_fwd_kernel[(M,)](tab.V, rows.contiguous(), w.float().contiguous(), out, K, tab.dv,
@@ -280,6 +395,16 @@ class _Gather(torch.autograd.Function):
         g = g.contiguous()
         M, K = rows.shape
         dw = torch.empty_like(w, dtype=torch.float32)
+        if isinstance(tab, SSDTable):
+            V, inv = ctx.ssd
+            if _bag_bwd_kernel is not None and rows.is_cuda:
+                _bag_bwd_kernel[(M,)](V, inv.contiguous(), g.to(torch.bfloat16).contiguous(), dw, K, tab.dv,
+                                      BD=triton.next_power_of_2(tab.dv))
+            else:
+                c = max(1, (1 << 24) // (K * tab.dv))
+                for i in range(0, M, c):
+                    dw[i:i + c] = torch.einsum("ckd,cd->ck", V[inv[i:i + c]].float(), g[i:i + c].float())
+            return dw.to(w.dtype), None, None
         if _bag_bwd_kernel is not None and rows.is_cuda:
             _bag_bwd_kernel[(M,)](tab.V, rows.contiguous(), g.to(torch.bfloat16).contiguous(), dw, K, tab.dv,
                                   BD=triton.next_power_of_2(tab.dv))
@@ -293,7 +418,7 @@ class _Gather(torch.autograd.Function):
         return dw.to(w.dtype), None, None
 
 
-_TABLES: dict[int, MemTable] = {}
+_TABLES: dict = {}
 
 
 def register_table(tab: MemTable) -> int:
@@ -346,3 +471,28 @@ class MemLayer(nn.Module):
         out = gather(w, rows, self.tid)                                    # (M, dv) bf16
         y = self.o((out.to(x.dtype) * F.silu(self.g(xf))))
         return y.view(B, T, D)
+
+
+def open_table(n_keys: int, dv: int, d: str, device="cuda"):
+    """Load the saved table at d: into device memory, or served from SSD when IYAFAI_MEM_SSD=1 (frozen)."""
+    if os.environ.get("IYAFAI_MEM_SSD") == "1":
+        return SSDTable(d, device=device)
+    tab = MemTable(n_keys, dv, device=device)
+    tab.load(d)
+    return tab
+
+
+def build_int8(d: str, chunk: int = 1 << 18):
+    """values.bf16.npy -> values.i8.npy + scale.f32.npy (per-row absmax / 127), streaming (RAM ~ chunk rows)."""
+    V = np.load(os.path.join(d, "values.bf16.npy"), mmap_mode="r")
+    N, dv = V.shape
+    Q = np.lib.format.open_memmap(os.path.join(d, "values.i8.tmp.npy"), mode="w+", dtype=np.int8, shape=(N, dv))
+    S = np.empty(N, np.float32)
+    for i in range(0, N, chunk):
+        x = torch.from_numpy(np.ascontiguousarray(V[i:i + chunk]).view(np.int16)).view(torch.bfloat16).float()
+        sc = x.abs().amax(1).clamp_min(1e-8) / 127
+        Q[i:i + chunk] = torch.round(x / sc[:, None]).clamp(-127, 127).to(torch.int8).numpy()
+        S[i:i + chunk] = sc.numpy()
+    Q.flush(); del Q
+    np.save(os.path.join(d, "scale.f32.npy"), S)
+    os.replace(os.path.join(d, "values.i8.tmp.npy"), os.path.join(d, "values.i8.npy"))

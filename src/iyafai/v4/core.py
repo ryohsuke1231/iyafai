@@ -10,6 +10,9 @@ Memory hooks used by E-CART:
 """
 from __future__ import annotations
 
+import os
+import contextlib
+import math
 import random
 from dataclasses import dataclass, asdict, field
 
@@ -18,6 +21,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .layers import Block, RMSNorm, Lin
+from .pairmem import PairMemory
+from .slotmem import SlotMemory
+from .thinkslots import ThinkSlots
 
 
 @dataclass
@@ -30,6 +36,8 @@ class CoreConfig:
     coda: str = "D"
     r_train: tuple = (1, 1)   # iterations sampled uniformly in [lo, hi] during training
     r_eval: int = 1
+    r_heavy: float = 0.0      # v6 (a): >0 = heavy-tailed r in training (log-normal, median r_heavy, up to 32) instead of r_train
+    r_win: int = 0            # v6 (a): back-propagate only through the last r_win iterations (0 = all)
     ternary: bool = False
     d_ap: int = 0             # apical (top-down) context dim for dendritic gating; 0 = off
     tie: bool = True
@@ -44,6 +52,12 @@ class CoreConfig:
     eng_de: int = 64
     eng_orders: str = "2,3"
     eng_sparse: bool = False  # tables outside the optimizer, row-wise AdaGrad on touched rows (Engram.sparse_step)
+    pair_blocks: str = ""     # PKRA pair-key relational memory after these blocks, e.g. "p3,p7" or "m0,c0"
+    pair_window: int = 1      # PKRA pair window (1 = adjacent; 2+ = also distance-2/3 pairs)
+    slot_blocks: str = ""     # working-memory slots (neural notepad) after these blocks, e.g. "p3,p7"
+    slots: int = 16           # number of addressable slots
+    think_slots: int = 0      # latent ThinkSlots module (0 = off)
+    think_steps: int = 2      # iterations of the shared ThinkSlots block
 
     def to_dict(self):
         return asdict(self)
@@ -75,6 +89,17 @@ class Core(nn.Module):
             self.inj.weight[:, :cfg.d].copy_(torch.eye(cfg.d))
         self.norm = RMSNorm(cfg.d)
         self.head = None if cfg.tie else Lin(cfg.d, cfg.vocab)
+        self.pair = nn.ModuleDict()
+        if cfg.pair_blocks:
+            for nme in cfg.pair_blocks.split(","):
+                if nme:
+                    self.pair[nme] = PairMemory(cfg.d, window=cfg.pair_window)
+        self.slot = nn.ModuleDict()
+        if cfg.slot_blocks:
+            for nme in cfg.slot_blocks.split(","):
+                if nme:
+                    self.slot[nme] = SlotMemory(cfg.d, cfg.slots)
+        self.think = ThinkSlots(cfg.d, cfg.think_slots, cfg.think_steps) if cfg.think_slots > 0 else None
         self.eng = nn.ModuleDict()
         if cfg.eng_blocks:
             from .engram import Engram
@@ -87,9 +112,12 @@ class Core(nn.Module):
         from .memlayer import register_table, MemLayer
         tid = register_table(tab)
         self.table = tab
+        k = int(os.environ.get("IYAFAI_MEM_K", 0))          # read fewer rows per head (16: +0.02 loss, half the reads)
         for m in self.modules():
             if isinstance(m, MemLayer):
                 m.attach(tid)
+                if k:
+                    m.k = k
 
     def mem_layers(self):
         from .memlayer import MemLayer
@@ -106,18 +134,23 @@ class Core(nn.Module):
 
     r_fixed = None            # set per training step (new_step) so every call within one step uses the same r
 
+    def _draw_r(self):
+        rh = getattr(self.cfg, "r_heavy", 0.0)
+        if rh:                    # heavy tail (Huginn-style): median rh, sometimes 16-32
+            return int(min(32, max(1, round(math.exp(random.gauss(math.log(rh), 0.7))))))
+        lo, hi = self.cfg.r_train
+        return random.randint(lo, hi)
+
     def new_step(self):
         """Sample the iteration count once for a training step (reading a memory and using it must agree)."""
-        lo, hi = self.cfg.r_train
-        self.r_fixed = random.randint(lo, hi)
+        self.r_fixed = self._draw_r()
 
     def sample_r(self):
         if not self.training:
             return self.cfg.r_eval
         if self.r_fixed is not None:
             return self.r_fixed
-        lo, hi = self.cfg.r_train
-        return random.randint(lo, hi)
+        return self._draw_r()
 
     def set_lora(self, lora: dict | None):
         """lora: {"<block>.<mlp.up|mlp.down|...>": (A (B,r,in), Bm (B,out,r))}; None clears."""
@@ -130,7 +163,7 @@ class Core(nn.Module):
                 mods[k].lora = ab
 
     def hidden(self, x=None, state=None, r=None, apical=None, emb=None, drop_attn_cache=False,
-               return_state=False, collect_iters=False, valid=None, taps=None):
+               return_state=False, collect_iters=False, valid=None, taps=None, pair_aux=None):
         """x: (B,T) ids (or emb: (B,T,d) input embeddings, e.g. latent thoughts). Returns final hidden (B,T,d)
         [, new_state]. state: dict from a previous call (continuation) or a snapshot."""
         h = self.emb(x) if emb is None else emb
@@ -149,23 +182,62 @@ class Core(nn.Module):
                 taps.append(h)
             return h
 
+        def pair_run(nme, it, h):
+            if nme not in self.pair:
+                return h
+            pk = ("pair", nme, it)
+            if pair_aux is not None and state is None and not return_state:
+                h, aux = self.pair[nme](h, state=st.get(pk), return_aux=True)
+                pair_aux.append((nme, it, aux))
+                return h
+            res = self.pair[nme](h, state=st.get(pk), return_state=return_state)
+            if return_state:
+                h, ns = res
+                new[pk] = ns
+                return h
+            return res
+
+        def slot_run(nme, it, h):
+            if nme not in self.slot:
+                return h
+            sk = ("slot", nme, it)
+            res = self.slot[nme](h, state=st.get(sk), return_state=return_state, valid=valid)
+            if return_state:
+                h, ns = res
+                new[sk] = ns
+                return h
+            return res
+
         for i, b in enumerate(self.pre):
             h = run(b, (f"p{i}", 0), h)
             if f"p{i}" in self.eng and x is not None:
                 h = self.eng[f"p{i}"](h, x)
+            h = pair_run(f"p{i}", 0, h)
+            h = slot_run(f"p{i}", 0, h)
         e = h
         iters = []
+        rw = getattr(self.cfg, "r_win", 0)
+        first_grad = r - rw if (rw and self.training and torch.is_grad_enabled() and r > rw) else 0
         for it in range(r):
-            if it > 0:
-                h = self.inj(torch.cat([h, e], -1))
-            for i, b in enumerate(self.mid):
-                h = run(b, (f"m{i}", it), h)
+            with (torch.no_grad() if it < first_grad else contextlib.nullcontext()):
+                if it == first_grad and it > 0:
+                    h = h.detach()                    # truncated backprop: only the last r_win iterations get gradient
+                if it > 0:
+                    h = self.inj(torch.cat([h, e], -1))
+                for i, b in enumerate(self.mid):
+                    h = run(b, (f"m{i}", it), h)
+                    h = pair_run(f"m{i}", it, h)
+                    h = slot_run(f"m{i}", it, h)
             if collect_iters:
                 iters.append(h)
         for i, b in enumerate(self.post):
             h = run(b, (f"c{i}", 0), h)
             if f"c{i}" in self.eng and x is not None:
                 h = self.eng[f"c{i}"](h, x)
+            h = pair_run(f"c{i}", 0, h)
+            h = slot_run(f"c{i}", 0, h)
+        if self.think is not None:
+            h = self.think(h, steps=getattr(self, "think_steps_override", None))
         h = self.norm(h)
         out = (h,)
         if return_state:

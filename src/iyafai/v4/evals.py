@@ -189,10 +189,14 @@ def run_all(core, voc, mix=None, n=100, device="cpu", seed=0, quick=False):
     r["bios"] = gen_acc(core, voc, bios_items(voc, n, rng), 10, device=device)
     r["add"] = gen_acc(core, voc, add_items(voc, n, rng), 6, device=device)
     if not quick:
-        r["gsm8k"] = gen_acc(core, voc, bench_items(voc, "gsm8k", n), 8, device=device)
-        r["mgsm_ja"] = gen_acc(core, voc, bench_items(voc, "mgsm_ja", n), 8, device=device)
-        r["mmlu"] = mc_acc(core, voc, bench_items(voc, "mmlu", n), device=device)
-        r["jcsqa"] = mc_acc(core, voc, bench_items(voc, "jcsqa", n), device=device)
+        for name, f in (("gsm8k", lambda: gen_acc(core, voc, bench_items(voc, "gsm8k", n), 8, device=device)),
+                        ("mgsm_ja", lambda: gen_acc(core, voc, bench_items(voc, "mgsm_ja", n), 8, device=device)),
+                        ("mmlu", lambda: mc_acc(core, voc, bench_items(voc, "mmlu", n), device=device)),
+                        ("jcsqa", lambda: mc_acc(core, voc, bench_items(voc, "jcsqa", n), device=device))):
+            try:                                  # a missing benchmark file must not cost the val loss (2026-12-19)
+                r[name] = f()
+            except FileNotFoundError:
+                pass
     if mix is not None:
         r["val_loss"] = round(val_loss(core, mix, device=device), 4)
         if not quick:

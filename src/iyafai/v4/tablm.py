@@ -6,8 +6,8 @@ context total. The core sees, per order, the count-weighted mean of the candidat
 plus log-count features, projected to d and added to the input embedding (--tab in) and optionally also to the final
 hidden state (--tab inout). The projections start at zero, so step 0 equals the baseline. No fixed interpolation.
 
-  python -m iyafai.v4.tablm --tabdir tab/s1a --out runs/xtab1_base --tab none
-  python -m iyafai.v4.tablm --tabdir tab/s1a --out runs/xtab1_in --tab in --orders 2,3,4,6,8,12,16
+  python -m iyafai.v4.tablm --tabdir ~/tab/s1a --out runs/xtab1_base --tab none
+  python -m iyafai.v4.tablm --tabdir ~/tab/s1a --out runs/xtab1_in --tab in --orders 2,3,4,6,8,12,16
 """
 from __future__ import annotations
 

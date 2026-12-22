@@ -32,6 +32,8 @@ from . import cart as _cart
 from .cart import Vocab, lpad
 from .core import Core, CoreConfig, count_params
 
+FAMS, EVAL_DS, EVAL_FAMS = None, None, None
+
 
 class MathSteps:
     """Real word problems with written steps (mix_v1 math_steps.jsonl: gsm8k + openmath2); last 500 held out."""
@@ -76,7 +78,11 @@ def note_steps(steps, m):
 
 
 def fmt(voc, ex):
-    if "m" in ex:                                       # note mode: the stride is part of the prompt
+    if ex.get("m") == "log":                            # note mode, linear log: one change per event (= plain CoT)
+        q = voc.enc("Q: " + ex["q"] + "\n<think log>")
+        st = ex["log"]
+        steps = voc.enc(" " + " ; ".join(st)) if st else []
+    elif "m" in ex:                                     # note mode: the stride is part of the prompt
         q = voc.enc("Q: " + ex["q"] + f"\n<think m={ex['m']}>")
         st = note_steps(ex["steps"], ex["m"])
         steps = voc.enc(" " + " ; ".join(st)) if st else []
@@ -138,6 +144,53 @@ def student_loss(m, enc, K):
     return loss, tap, exact
 
 
+GEN_MAX = 160
+
+
+@torch.no_grad()
+def sample_traces(m, voc, exs, S, temp, nmax):
+    """E-EXP: S sampled attempts per problem (prompt only, the notes are the model's own). Returns, per attempt,
+    (problem index, prompt ids, generated ids up to the end of the answer line, answer correct?)."""
+    enc = [fmt(voc, e) for e in exs]
+    prompts = [q for q, _, _, _ in enc for _ in range(S)]
+    x, _, v = lpad(prompts)
+    h, st = m.core.hidden(x, valid=v, return_state=True)
+    out = []
+    for _ in range(nmax):
+        p = torch.softmax(m.core.logits(h[:, -1]).float() / temp, -1)
+        nxt = torch.multinomial(p, 1)[:, 0]
+        out.append(nxt)
+        h, st = m.core.hidden(nxt[:, None], state=st, return_state=True)
+    out = torch.stack(out, 1).tolist()
+    nl = voc.enc("\n")
+    res = []
+    for j, ids in enumerate(out):
+        i = j // S
+        txt = voc.dec(ids)
+        ok = False
+        if "A:" in txt:
+            a = txt.split("A:")[1].split("\n")[0].strip()
+            ok = a == exs[i]["a"] and "\n" in txt.split("A:")[1]
+        if ok:                                              # cut after the answer's newline token
+            for k in range(len(ids)):
+                if voc.dec(ids[:k + 1]).count("A:") and voc.dec(ids[:k + 1]).split("A:", 1)[1].count("\n"):
+                    ids = ids[:k + 1]
+                    break
+        res.append((i, prompts[j], ids, ok))
+    return res
+
+
+def exp_loss(m, traces):
+    """CE on the model's own successful notes + answer (prompt masked)."""
+    seqs = [p + g for _, p, g, _ in traces]
+    ws = [[0.0] * len(p) + [1.0] * len(g) for _, p, g, _ in traces]
+    x, w, valid = lpad(seqs, ws)
+    h = m.core.hidden(x[:, :-1], valid=valid[:, :-1])
+    lg = m.core.logits(h).float()
+    ce = F.cross_entropy(lg.reshape(-1, lg.shape[-1]), x[:, 1:].reshape(-1), reduction="none").view_as(x[:, 1:])
+    return (ce * w[:, 1:]).sum() / w[:, 1:].sum()
+
+
 @torch.no_grad()
 def answer(m, voc, exs, mode, K, nmax=8):
     """Greedy answers. mode: latent (K thoughts) | cot (generate steps, then answer) | direct."""
@@ -145,7 +198,7 @@ def answer(m, voc, exs, mode, K, nmax=8):
     nl = voc.enc("\n")[0]
     if mode == "cot":
         x, _, v = lpad([q for q, _, _, _ in enc])
-        out = m.core.generate(x, 160, valid=v)
+        out = m.core.generate(x, GEN_MAX, valid=v)
         res = []
         for i in range(len(exs)):
             txt = voc.dec(out[i].tolist())
@@ -201,11 +254,13 @@ def evaluate(m, voc, mode, Ks=(0, 2, 6, 12), ds=(2, 4, 6, 8), n=40, seed=777, ma
     m.eval()
     rng = random.Random(seed)
     res = {}
-    sets = {(f, d): [pt.make(rng, f, d) for _ in range(n)] for f in pt.FAMILIES for d in ds}
+    fams = EVAL_FAMS or FAMS or list(pt.FAMILIES)
+    ds = EVAL_DS or ds
+    sets = {(f, d): [pt.make(rng, f, d) for _ in range(n)] for f in fams for d in ds}
     if math is not None:
         sets[("math", 0)] = [math.ex(r) for r in math.test[:200]]
     modes = [("direct", 0)] if mode == "nocot" else [("cot", 0)] if mode == "cot" else \
-        [("note", k) for k in note_ms] if mode == "note" else [("latent", k) for k in Ks] + [("cot", 0)]
+        [("note", k) for k in note_ms] if mode in ("note", "exp") else [("latent", k) for k in Ks] + [("cot", 0)]
     for md, K in modes:
         name = md if md not in ("latent", "note") else f"{md}{K}"
         tot = []
@@ -233,7 +288,7 @@ def evaluate(m, voc, mode, Ks=(0, 2, 6, 12), ds=(2, 4, 6, 8), n=40, seed=777, ma
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
-    ap.add_argument("--mode", default="codi", choices=["codi", "nocot", "cot", "note"])
+    ap.add_argument("--mode", default="codi", choices=["codi", "nocot", "cot", "note", "exp"])
     ap.add_argument("--minutes", type=float, default=60)
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -258,9 +313,23 @@ def main():
     ap.add_argument("--math", default=None, help="math_steps.jsonl: mix real word problems into training/eval")
     ap.add_argument("--math-frac", type=float, default=0.5)
     ap.add_argument("--note-ms", default="1,2,3,4,0", help="note mode: strides sampled per example (0 = no notes)")
+    ap.add_argument("--fams", default=None, help="task families (default: the 4 standard ones), e.g. inv")
+    ap.add_argument("--eval-fams", default=None, help="eval families if different from training (e.g. proc,proc_pair,proc_long,proc_para)")
+    ap.add_argument("--eval-ds", default=None, help="eval difficulties, e.g. 4,8,16,24")
+    ap.add_argument("--gen-max", type=int, default=160)
+    ap.add_argument("--d0", type=int, default=1)
+    ap.add_argument("--init", default=None, help="start from this think.py checkpoint's weights (e.g. a note-mode run)")
+    ap.add_argument("--mem-dir", default=None, help="value table of an --lm core with product-key memory (default: <lm dir>/mem)")
+    ap.add_argument("--exp-S", type=int, default=4, help="exp: sampled attempts per problem")
+    ap.add_argument("--exp-temp", type=float, default=0.8)
     ap.add_argument("--track-start", action="store_true", help="track: write the starting holder as the first step")
     args = ap.parse_args()
-    note_ms = [int(x) for x in args.note_ms.split(",")]
+    note_ms = [x if x == "log" else int(x) for x in args.note_ms.split(",")]
+    global FAMS, EVAL_DS, GEN_MAX, EVAL_FAMS
+    EVAL_FAMS = args.eval_fams.split(",") if args.eval_fams else None
+    FAMS = args.fams.split(",") if args.fams else None
+    EVAL_DS = tuple(int(x) for x in args.eval_ds.split(",")) if args.eval_ds else None
+    GEN_MAX = args.gen_max
     pt.TRACK_START = args.track_start
     _cart.DEV = args.device
     torch.set_num_threads(args.threads)
@@ -292,9 +361,18 @@ def main():
         m.core.load_state_dict(lmck["core"])
         with torch.no_grad():                            # latent scale = the loaded table's token RMS
             m.lat_scale.fill_(float(m.core.emb.weight.pow(2).mean().sqrt()))
+    if cfg.mem_keys:                                    # M500 main-run core: frozen product-key value table (mem/ dir)
+        from .memlayer import open_table
+        tab = open_table(cfg.mem_keys, cfg.mem_dv or cfg.d, args.mem_dir or os.path.join(os.path.dirname(args.lm), "mem"),
+                         device=args.device)
+        m.core.attach_table(tab)
+        print("memory table attached (frozen)", flush=True)
+    if args.init:
+        m.load_state_dict(torch.load(args.init, map_location="cpu", weights_only=False)["model"])
+        print(f"init from {args.init}", flush=True)
     mdata = MathSteps(args.math) if args.math else None
     opt = torch.optim.AdamW(m.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.01)
-    cur = pt.Curriculum(dmax=args.dmax)
+    cur = pt.Curriculum(fams=tuple(FAMS or pt.FAMILIES), d0=args.d0, dmax=args.dmax)
     rng = random.Random(args.seed)
     log = open(os.path.join(args.out, "log.jsonl"), "a")
     log.write(json.dumps({"args": vars(args), "params": count_params(m)}) + "\n")
@@ -334,7 +412,7 @@ def main():
             break
         exs = [mdata.ex(rng.choice(mdata.train)) if mdata and rng.random() < args.math_frac else cur.sample(rng)
                for _ in range(args.batch)]
-        if args.mode == "note":
+        if args.mode in ("note", "exp"):
             exs = [dict(e, m=rng.choice(note_ms)) for e in exs]
         enc = [fmt(voc, e) for e in exs]
         parts = {}
@@ -343,6 +421,18 @@ def main():
             ls, _, exact = student_loss(m, enc, 0)
             loss = ls
             parts["ans"] = ls.detach()
+        elif args.mode == "exp":                    # learn from own successful attempts (verifier = answer check only)
+            m.eval()
+            tr = sample_traces(m, voc, exs, args.exp_S, args.exp_temp, GEN_MAX)
+            m.train()
+            exact = [tr[i * args.exp_S][3] for i in range(len(exs))]     # first attempt drives the curriculum
+            good = [t for t in tr if t[3]]
+            parts["solved"] = sum(any(tr[i * args.exp_S + k][3] for k in range(args.exp_S)) for i in range(len(exs))) / len(exs)
+            if not good:
+                step += 1
+                continue
+            loss = exp_loss(m, good)
+            parts["exp"] = loss.detach()
         elif args.mode in ("cot", "note"):
             lt, _, exact = teacher_loss(m, enc)      # curriculum signal: teacher-forced exact steps+answer
             loss = lt
@@ -374,10 +464,12 @@ def main():
         loss.backward()
         torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
         opt.step()
+        if getattr(m.core, "table", None) is not None:
+            m.core.table.pending.clear()             # the value table stays frozen here
         step += 1
         if True:                                     # cot now has a real signal (teacher-forced exact), 2026-12-16
             for e, ok in zip(exs, exact):
-                if e["fam"] in cur.d and e.get("m", 1) == 1:  # note: difficulty follows the fully written stride
+                if e["fam"] in cur.d and e.get("m", 1) == note_ms[0]:  # note: difficulty follows the fully written stride
                     cur.update(e["fam"], ok)
         if step % 50 == 0:
             rec = {"step": step, "min": round((time.time() - t0) / 60, 1), **{k: round(float(v), 4) for k, v in parts.items()},

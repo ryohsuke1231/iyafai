@@ -3,7 +3,9 @@
 iyafai is an independent research project: build a language model that runs **locally on a small AMD laptop**
 (Ryzen 7 7840HS + Radeon 780M iGPU, 12–32 GB RAM, NVMe SSD) at 30–200 tokens/s, and see how far a
 **non-Transformer, brain-inspired core** plus **knowledge kept on the SSD** can go in Japanese and English
-text, code and multi-step tasks. No pretrained LLM is used as the generator: the core is trained from scratch.
+text, code and multi-step tasks. No pretrained LLM is used as-is as the generator. Up to v8 the core was trained from scratch
+(with teacher distillation); since v9 (2026-12-22) frozen *knowledge* pieces of open-weight models (n-gram tables, embeddings)
+may be plugged in, while reasoning stays with our own mechanisms. Latest progress: **`docs/PROGRESS_2026-12.md`**.
 
 The target laptop is called **K6** in the docs. Training runs on AMD Instinct MI300X (AMD Developer Cloud), a consumer RTX 4060 Ti, and laptop CPUs.
 Design notes and reports are in `docs/` (translated from the Japanese originals; some code comments are still in Japanese).
@@ -55,3 +57,9 @@ Paths are relative to the repository (`data/`, `runs/`); the cloud scripts in `s
 ## Status
 
 Work in progress, research code. Experiments are logged in `docs/` with dates.
+
+- 2026-12-22: v9 direction — target Qwen4-35B-A3B on K6 at ≥100 tok/s decode; own core ≤1B active per token + frozen
+  Qwen4 n-gram table (reimplemented, `scripts/v9/eng4.py`) + own latent-think / notepad / workbench mechanisms;
+  episodic cross-session memory; iGPU (780M) training fixed with `amdgpu.cwsr_enable=0`. See `docs/PROGRESS_2026-12.md`.
+- Newer modules: `src/iyafai/v4/pairmem.py` (pair-key relational attention), `slotmem.py` (erasable slot notepad),
+  `thinkslots.py`; synthetic-mechanism experiments in `scripts/experiments/`; v9 experiments in `scripts/v9/`.
