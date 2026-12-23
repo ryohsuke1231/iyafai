@@ -62,12 +62,15 @@ def main():
             hs = lm.model(input_ids=inp.to(a.device)).last_hidden_state if hasattr(lm, "model") else None
             for i, (w, (c, n)) in enumerate(zip(ws, L)):
                 off = T - len(X[i]) + c
-                lg = head(hs[i, off:off + n]).float().log_softmax(-1)
-                v, ix = lg.topk(a.k, -1)
                 r0 = w * a.seq
-                ids[r0:r0 + n] = ix.cpu().numpy().astype(np.int32)
-                lps[r0:r0 + n] = v.cpu().numpy().astype(np.float16)
+                for c in range(0, n, 256):          # full-vocab logits in chunks (248k vocab; 8 GB GPU)
+                    m = min(256, n - c)
+                    lg = head(hs[i, off + c: off + c + m]).float().log_softmax(-1)
+                    v, ix = lg.topk(a.k, -1); del lg
+                    ids[r0 + c: r0 + c + m] = ix.cpu().numpy().astype(np.int32)
+                    lps[r0 + c: r0 + c + m] = v.cpu().numpy().astype(np.float16)
                 ntok += n
+            del hs
         if (w0 // a.batch) % 50 == 0:
             ids.flush(); lps.flush()
             print(f"win {w0}/{nwin} {ntok/(time.time()-t0):.0f} tok/s", flush=True)

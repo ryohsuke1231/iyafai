@@ -51,6 +51,18 @@ class Core0(nn.Module):
         return self.norm(h), gates
 
 
+def chunk_loss(head, temp, unk, h, y, ki=None, kl=None):
+    """summed CE (and KD over the teacher's top-k, mapped to the student vocab) for one chunk of positions"""
+    with torch.autocast(h.device.type, dtype=torch.bfloat16, enabled=h.device.type == "cuda"):
+        lg = head(h)
+    lsm = torch.log_softmax(lg.float(), -1)
+    ce = -lsm.gather(-1, y[:, None]).sum()
+    if ki is None:
+        return ce, torch.zeros((), device=h.device)
+    pt = torch.softmax(kl / temp + torch.where(ki != unk, 0.0, -1e4), -1)
+    return ce, -(pt * lsm.gather(-1, ki)).sum()
+
+
 def _softstart(device):
     try:
         from iyafai.softstart import ramp
@@ -141,16 +153,16 @@ def main():
         x, y, f, hid, kd = get(tr, ftr, starts, True)
         with torch.autocast(a.device, dtype=torch.bfloat16, enabled=a.device == "cuda"):
             h, gates = model(x, f, hid, ckpt=a.ckpt)
-            lg = model.head(h).float()
-        lsm = torch.log_softmax(lg, -1); del lg                                     # one log_softmax for CE and KD (memory)
-        ce = -lsm.gather(-1, y[..., None]).mean()
-        loss = ce; kdl = torch.zeros(())
-        if kd is not None and a.kd_w > 0:
-            ki, kl = kd
-            valid = ki != UNK
-            pt = torch.softmax(kl / a.kd_temp + torch.where(valid, 0.0, -1e4), -1)       # teacher over its top-k (student vocab)
-            kdl = -(pt * lsm.gather(-1, ki)).sum(-1).mean()
-            loss = (1 - a.kd_w) * ce + a.kd_w * kdl
+        use_kd = kd is not None and a.kd_w > 0
+        hf = h.reshape(-1, h.shape[-1]); yf = y.reshape(-1)
+        kif, klf = (kd[0].reshape(-1, kd[0].shape[-1]), kd[1].reshape(-1, kd[1].shape[-1])) if use_kd else (None, None)
+        ce = 0.0; kdl = torch.zeros((), device=h.device); CH = 1024
+        for c in range(0, hf.shape[0], CH):          # logits per chunk under checkpoint: only one chunk of [CH, V] is alive
+            args = (hf[c:c + CH], yf[c:c + CH]) + ((kif[c:c + CH], klf[c:c + CH]) if use_kd else ())
+            out = torch.utils.checkpoint.checkpoint(chunk_loss, model.head, a.kd_temp, UNK, *args, use_reentrant=False)
+            ce = ce + out[0]; kdl = kdl + out[1]
+        ce = ce / hf.shape[0]; kdl = kdl / hf.shape[0]
+        loss = (1 - a.kd_w) * ce + a.kd_w * kdl if use_kd else ce
         opt.zero_grad(set_to_none=True); loss.backward()
         torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step(); sched.step()
         if step % 50 == 0:

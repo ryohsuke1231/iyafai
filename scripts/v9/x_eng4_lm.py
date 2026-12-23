@@ -96,6 +96,7 @@ def main():
     ap.add_argument("--seq", type=int, default=512); ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--steps", type=int, default=1400); ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--eval-every", type=int, default=200); ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--feat", default="eng4", choices=["eng4", "ds", "eng4+ds"], help="table features for the eng arm")
     ap.add_argument("--inject-at", default="0", help="block indices after which the table is injected (eng arms)")
     a = ap.parse_args()
     torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
@@ -105,14 +106,19 @@ def main():
     va = np.memmap(os.path.join(a.data, "val.u32"), np.uint32, "r")
     ftr = fva = None
     if a.arm in ("eng", "both"):
-        ftr = np.load(os.path.join(a.data, "eng4_train.npy"), mmap_mode="r")
-        fva = np.load(os.path.join(a.data, "eng4_val.npy"), mmap_mode="r")
+        L = lambda n: np.load(os.path.join(a.data, n), mmap_mode="r")
+        ftr = {}; fva = {}
+        if "eng4" in a.feat:
+            ftr["eng4"] = L("eng4_train.npy"); fva["eng4"] = L("eng4_val.npy")
+        if "ds" in a.feat:
+            ftr["ds"] = (L("ds_train.npy"), L("ds_train_s.npy")); fva["ds"] = (L("ds_val.npy"), L("ds_val_s.npy"))
+    fdim = (256 if "eng4" in a.feat else 0) + (768 if "ds" in a.feat else 0)
     eng = None
     if a.arm in ("hash", "both"):
         from eng4 import Engram4
         eng = Engram4(with_value=False)
     V = E.shape[0]
-    model = LM(E.astype(np.float32), V, a.arm, T=a.seq, inject_at=[int(x) for x in a.inject_at.split(",")]).to(a.device)
+    model = LM(E.astype(np.float32), V, a.arm, T=a.seq, fdim=fdim if a.arm in ("eng", "both") else 256, inject_at=[int(x) for x in a.inject_at.split(",")]).to(a.device)
     ntrain = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"arm {a.arm} trainable {ntrain/1e6:.1f}M vocab {V}", flush=True)
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a.lr, weight_decay=0.01)
@@ -123,7 +129,15 @@ def main():
         xt = torch.from_numpy(vmap[x]).to(a.device)
         f = hid = None
         if farr is not None:
-            f = torch.from_numpy(np.stack([farr[s: s + a.seq] for s in starts]).astype(np.float32)).to(a.device)
+            fs = []
+            if "eng4" in farr:
+                fs.append(torch.from_numpy(np.stack([farr["eng4"][s: s + a.seq] for s in starts]).astype(np.float32)))
+            if "ds" in farr:
+                w = torch.from_numpy(np.stack([farr["ds"][0][s: s + a.seq] for s in starts])).view(torch.float8_e4m3fn).float()
+                sc = torch.from_numpy(np.stack([farr["ds"][1][s: s + a.seq] for s in starts]).astype(np.float32))
+                w = w.view(*w.shape[:3], 8, 32) * torch.exp2(sc - 127)[..., None]
+                fs.append(w.reshape(w.shape[0], w.shape[1], 768) / 16.0)    # DS rows have norm ~15 -> ~1
+            f = torch.cat(fs, -1).to(a.device)
         if eng is not None:
             hid = torch.from_numpy(np.stack([eng.row_ids(arr[max(0, s - 2): s + a.seq].astype(np.int64))[s - max(0, s - 2):]
                                              for s in starts])).to(a.device)

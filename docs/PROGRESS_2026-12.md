@@ -122,6 +122,50 @@ thinking; the workbench (explicit registers read from the LM's states) does.
   (k=6): overall 0.708 (char keys 0.583), updated facts 0.25 → 1.00. A terminal chat with this memory is in
   `scripts/v9/chat_mem.py`; the weak point is now the small generator itself (it still invents names).
 
+### 3.3 2026-12-23: measured premises, core v0, workbench at scale, more open-weight absorption
+
+- **Measured hardware premise** (all other jobs stopped): the target laptop has a single DDR5-5600 SO-DIMM (single channel).
+  STREAM read 25.7 GB/s (triad 22); llama.cpp CPU decode of a 0.5 GB Q4 model runs at 43 tok/s = 22 GB/s, i.e. at the
+  limit. CPU bf16 compute with cache-resident weights is 1.85 TFLOP/s, so batch-1 autoregressive decoding uses < 5% of
+  the compute (72 FLOP per byte available). The design consequence: reuse each weight byte (parallel/segment decoding,
+  a small cache-resident looped core for thinking, knowledge in tables), instead of a bigger per-token model.
+- **Core v0** (`scripts/v9/core0.py`, d768 x 12, frozen Qwen4 codec, 40M tokens): val CE 4.270 with the frozen Qwen4
+  Engram table + 4B top-32 distillation; without the table 4.526 (table -0.256); without distillation 4.482 (-0.212).
+  The table's gain grows with training (0.10 at 4M tokens -> 0.26 at 40M).
+- **Workbench inside the generator, larger core** (`scripts/v9/x_core_wb.py`, 3000 steps, L2/L4/L8 accuracy):
+
+  | arm | train | held-out phrasing | novel phrasing |
+  |---|---|---|---|
+  | no workbench | .38/.17/.22 | .34/.27/.22 | .28/.16/.22 |
+  | same auxiliary targets, no read-back | .23/.14/.27 | .22/.28/.19 | .33/.14/.22 |
+  | **workbench + read-back** | **.72/.36/.33** | **.59/.42/.38** | **.50/.33/.25** |
+
+  Only the read-back helps; giving the same intermediate targets to a probe does not.
+- **A second frozen table: DeepSeek-V4.1-Flash Engram, partially** (`scripts/v9/ds_engram_fetch.py`, `ds_featurize.py`):
+  head 0 of each n-gram order of layer 1 (12.7 GB of the ~100 GB layer, fetched with HTTP Range; the hash is checked
+  against the reference implementation), aligned from Qwen tokens to DeepSeek tokens by byte offsets. Same setting as
+  §3.1 (12M tokens): no table 5.421, DeepSeek 3/24 rows 5.330, Qwen4 5.215, **Qwen4 + DeepSeek 5.200**. The two tables
+  overlap heavily (both are 2-4-gram local memories), so more local tables give little; knowledge has to come from
+  teacher outputs and context-dependent memories instead.
+- **X-MEMO: can stored examples replace a block of a pretrained LM?** (`scripts/v9/x_memo.py`): run Qwen3.5-0.8B once
+  over 600k tokens, store the hidden states, and replace a block of layers by ridge regression + a kNN table over the
+  residual (PCA-128 keys). Fraction of the loss gap closed (N = 30k / 100k / 300k / 600k stored tokens):
+
+  | replaced block | skip-block CE | ridge | kNN | ridge + kNN |
+  |---|---|---|---|---|
+  | layers 8-16 | 5.66 (full 4.42) | .69/.72/.73/.73 | .40/.53/.62/.66 | .72/.77/.80/**.81** |
+  | layers 12-20 | 9.93 | .84/.85/.85/.86 | .75/.80/.83/.85 | .86/.88/.90/**.91** |
+  | layers 4-20 | 10.02 | .76/.77/.78/.78 | .67/.73/.77/.79 | .77/.80/.82/**.83** |
+
+  The stored examples keep helping as N grows, but slowly, and small learned correctors (MLP or one attention layer
+  trained on the residual) add nothing. In absolute terms the replaced model is still 0.24-0.93 nats worse, so this is a
+  cheap approximation / training signal, not a drop-in replacement.
+- **Teacher outputs that others already computed** (cost of running the teacher: zero): Japanese math/code/STEM from
+  Nemotron-SFT-Multilingual-v2 (CC-BY-4.0/CC-BY-SA-4.0), Dolci-Instruct-SFT (ODC-BY), llm-jp magpie (Apache-2.0),
+  tokenised with assistant-token loss masks and step markers (`scripts/v9/make_t0.py`). Core v1 (`scripts/v9/core1.py`)
+  continues core v0 on this mixture with the Engram features computed on the fly (`scripts/v9/eng_online.py`, exact
+  match with the precomputed features).
+
 ## 4. Engineering notes
 
 - **Radeon 780M (gfx1103) training hang fixed**: multi-step ROCm training always ended in a GPU reset. Kernel log:

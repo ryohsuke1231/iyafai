@@ -110,7 +110,17 @@ class Engram4:
 
     def rows(self, ids):
         flat = ids.reshape(-1)
-        raw = self.gather(flat)
+        cache = getattr(self, "cache", None)       # optional dict row_id -> raw bytes (set E.cache = {} to enable)
+        if cache is None:
+            raw = self.gather(flat)
+        else:
+            uniq, inv = np.unique(flat, return_inverse=True)
+            miss = [u for u in uniq.tolist() if u not in cache]
+            if miss:
+                got = self.gather(np.array(miss, dtype=np.int64))
+                for u, r in zip(miss, got):
+                    cache[u] = r
+            raw = np.stack([cache[u] for u in uniq.tolist()])[inv]
         return deq_iq4nl(raw).reshape(*ids.shape, -1)  # [T, nh, 128]
 
     def emb(self, toks):

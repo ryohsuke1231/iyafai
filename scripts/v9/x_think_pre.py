@@ -75,7 +75,7 @@ def load_templates(path):
             ts = [t for t in ts if not any(k in t.lower() for k in NOVEL_KEYS)]
             print(f"templates {op} {lang}: {len(ts)} kept", flush=True)
             EXTRA.setdefault(op, {})[lang] = [
-                (lambda t, a1=a1, a2=a2: (lambda u, v: t.replace("{" + a1 + "}", u).replace("{" + a2 + "}", v)))(t) for t in ts]
+                (lambda t, a1=a1, a2=a2: (lambda u, v: t.replace("{" + a1 + "}", str(u)).replace("{" + a2 + "}", str(v))))(t) for t in ts]
 
 
 def pick(rng, op, lang, split):
@@ -141,7 +141,7 @@ class PreEncoder(nn.Module):
             texts.append(text); spans.append(sp)
         enc = self.tok(texts, return_offsets_mapping=True, padding=True, return_tensors="pt")
         off = enc.pop("offset_mapping")
-        hs = self.lm(**{k: v.to(self.dev) for k, v in enc.items()}, output_hidden_states=True).hidden_states
+        hs = self.lm(**{k: v.to(self.dev) for k, v in enc.items()}, output_hidden_states=True, logits_to_keep=1).hidden_states  # no full-vocab logits
         H = torch.cat([hs[l] for l in self.layers], -1).float()             # [B, Tt, dim]
         B = len(programs); Lm = max(len(p) for p in programs)
         out = torch.zeros(B, Lm, H.shape[-1], device=self.dev)
