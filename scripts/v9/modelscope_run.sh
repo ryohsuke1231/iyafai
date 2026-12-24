@@ -4,6 +4,7 @@
 #   CPU instance:  bash <(curl -sL https://raw.githubusercontent.com/ryohsuke1231/iyafai/main/scripts/v9/modelscope_run.sh) cpu
 # Runs in the background (nohup), so closing the browser tab does not stop it. Every step is skipped
 # once it has finished, so running the same line again after a stop continues the list.
+# Limits seen in reports: one session ends after 10 h, an idle instance stops after 1 h; steps are sized to fit.
 # Results: /mnt/workspace/iyafai_runs (summary.txt is the short version). Only synthetic data is used.
 MODE=${1:-gpu}
 W=/mnt/workspace; [ -d $W ] || W=$HOME
@@ -36,11 +37,11 @@ X=scripts/v9/x_trace.py
 if [ $MODE = gpu ]; then
   M4=$(getm Qwen/Qwen3.5-4B-Base | tail -n 1)
   # 4B body in bf16 with full batch (the 8 GB GPU elsewhere only fits 4-bit, batch 12)
-  step x4b_wb_rn_bf16   python $X --model $M4 --layers 11,21 --device cuda --batch 32 --arm wb --steps 16000 --eval-every 4000 --rand-names
+  step x4b_wb_rn_bf16   python $X --model $M4 --layers 11,21 --device cuda --batch 32 --arm wb --steps 10000 --eval-every 2500 --rand-names
   step x4b_probe_bf16   python $X --model $M4 --layers 11,21 --device cuda --batch 32 --arm probe --steps 8000 --eval-every 4000 --rand-names
   M9=$(getm Qwen/Qwen3.5-9B-Base | tail -n 1)
   # does a bigger body help the workbench? (4-bit 9B)
-  step x9b_wb_rn        python $X --model $M9 --layers 11,21 --device cuda --load4bit --batch 24 --eval-batch 8 --arm wb --steps 16000 --eval-every 4000 --rand-names
+  step x9b_wb_rn        python $X --model $M9 --layers 11,21 --device cuda --load4bit --batch 24 --eval-batch 8 --arm wb --steps 10000 --eval-every 2500 --rand-names
   step x9b_probe        python $X --model $M9 --layers 11,21 --device cuda --load4bit --batch 24 --eval-batch 8 --arm probe --steps 8000 --eval-every 4000 --rand-names
 else
   export OMP_NUM_THREADS=8
