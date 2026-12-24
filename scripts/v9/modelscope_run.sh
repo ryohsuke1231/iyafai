@@ -51,15 +51,18 @@ X=scripts/v9/x_trace.py
 if [ $MODE = gpu ]; then
   M4=$(getm Qwen/Qwen3.5-4B-Base | tail -n 1); [ -f $M4/config.json ] || exit 1
   # 4B body in bf16 with full batch (the 8 GB GPU elsewhere only fits 4-bit, batch 12)
-  step x4b_wb_rn_bf16   python $X --model $M4 --layers 11,21 --device cuda --batch 32 --arm wb --steps 10000 --eval-every 2500 --rand-names
+  step x4b_wb_rn_lr5    python $X --model $M4 --layers 11,21 --device cuda --batch 32 --arm wb --lr 5e-4 --steps 10000 --eval-every 2500 --rand-names
   step x4b_probe_bf16   python $X --model $M4 --layers 11,21 --device cuda --batch 32 --arm probe --steps 8000 --eval-every 4000 --rand-names
   M9=$(getm Qwen/Qwen3.5-9B-Base | tail -n 1); [ -f $M9/config.json ] || exit 1
   # does a bigger body help the workbench? (4-bit 9B)
-  step x9b_wb_rn        python $X --model $M9 --layers 11,21 --device cuda --load4bit --batch 24 --eval-batch 8 --arm wb --steps 10000 --eval-every 2500 --rand-names
+  step x9b_wb_rn_lr5    python $X --model $M9 --layers 11,21 --device cuda --load4bit --batch 24 --eval-batch 8 --arm wb --lr 5e-4 --steps 10000 --eval-every 2500 --rand-names
   step x9b_probe        python $X --model $M9 --layers 11,21 --device cuda --load4bit --batch 24 --eval-batch 8 --arm probe --steps 8000 --eval-every 4000 --rand-names
 else
   export OMP_NUM_THREADS=8
   step xchar_rf05_s1    python $X --arm wbchar --device cpu --steps 60000 --batch 32 --eval-every 5000 --rand-names --rand-frac 0.5 --seed 1
   step xwgm_wgl_s1      python scripts/v9/x_wgm.py --model wgl --steps 8000 --eval-every 500 --threads 8 --seed 1
+  # (lr 2e-3 made the 4B workbench diverge; 5e-4 learns)
+  step xwgm_wgl_s2      python scripts/v9/x_wgm.py --model wgl --steps 8000 --eval-every 1000 --threads 8 --seed 2
+  step xchar_l16_s4     python $X --arm wbchar --device cpu --steps 30000 --lmax 16 --batch 32 --eval-every 5000 --rand-names --rand-frac 0.5 --seed 4
 fi
 echo "all done $(date)" >> $R/summary.txt
