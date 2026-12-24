@@ -23,6 +23,7 @@ def main():
     ap.add_argument("--meta", default="data/models/q4/eng4_meta.npz")
     ap.add_argument("--table", default="data/models/q4/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf")
     ap.add_argument("--proj", default="data/data/v7t_qwen/eng4_val.npy.proj.npy"); ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--chat", action="store_true", help="wrap each prompt as a user turn (core1 chat format)")
     a = ap.parse_args()
     torch.manual_seed(a.seed); torch.set_num_threads(8)
     s = torch.load(a.ckpt, map_location="cpu", weights_only=False); ca = s["args"]
@@ -39,7 +40,7 @@ def main():
         Eg = Engram4(meta=a.meta, table=a.table); Eg.cache = {}
         WP = (Eg.W.T @ np.load(a.proj).astype(np.float32)).astype(np.float32)
     for p in a.prompt:
-        ids = tok.encode(p)
+        ids = tok.encode(f"<|im_start|>user\n{p}<|im_end|>\n<|im_start|>assistant\n" if a.chat else p)
         for _ in range(a.n):
             x = torch.from_numpy(vm[np.array(ids[-ca["seq"]:])])[None]
             f = torch.from_numpy(Eg.emb(np.array(ids[-ca["seq"]:], dtype=np.int64)) @ WP)[None] if use_eng else None
