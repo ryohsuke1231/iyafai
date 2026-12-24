@@ -1,4 +1,4 @@
-# Progress after the v4 snapshot (2026-12-18 → 2026-12-23)
+# Progress after the v4 snapshot (2026-12-18 → 2026-12-24)
 
 This note summarises what happened after the v4 public snapshot. Numbers are from our own evaluation scripts
 (`scripts/eval_skills.py`, `scripts/eval_code_tasks.py`, `scripts/v9/bench.py`); they are small-scale research
@@ -165,6 +165,24 @@ thinking; the workbench (explicit registers read from the LM's states) does.
   tokenised with assistant-token loss masks and step markers (`scripts/v9/make_t0.py`). Core v1 (`scripts/v9/core1.py`)
   continues core v0 on this mixture with the Engram features computed on the fly (`scripts/v9/eng_online.py`, exact
   match with the precomputed features).
+
+
+### 3.4 2026-12-24: latent Python traces and a working-graph memory
+
+- **X-TRACE** (`scripts/v9/x_trace.py`): a workbench reads a short Python program (assignments and arithmetic) and keeps
+  variable values in latent slots, step by step, supervised with the execution trace. The answer is read out without writing any steps.
+  With the identifier read from its characters and **random identifiers** in training, 60k steps give
+  held-out L2/4/8/12/16 = .95/.88/.71/.66/.56 and unseen names .92/.88/.71/.70/.56. A frozen 4B body answering directly gives
+  .98/.59/.33/.34/.17. Runs stopped at 30k steps had looked much worse (.81/.56/.44/.39/.35): the improvement comes as a
+  phase transition after 3k–10k steps, and its timing varies with the seed. Half random / half fixed names also works (.94/.85/.77/.66/.61).
+  Grokfast (λ=2) delayed the transition instead of shortening it.
+- **X-WGM-1** (`scripts/v9/x_wgm.py`): a "working graph" memory. Statements `name attr value` are written in one forward pass
+  into an edge memory keyed by (fixed identity code of the name, attribute); later writes overwrite earlier ones. Queries follow 1–3 links.
+  WG (query walk given) reaches 90% at step 250 and ends at train .99 / unseen names .99 / 12 objects .99 / 3 hops .94 / overwrite .98.
+  A version that also learns how to walk the query (WGL) is at .70/.65/.61/.39/.63 after 4k steps, and longer runs are going.
+  A 4-layer attention model (605k params) and pair-key relational attention (917k) stay at chance (.06–.08) after 4k steps.
+  Reading: learning is fast when binding and lookup are built in and keyed by surface identity; facts then cost one write, not many gradient steps.
+- Runner for free GPU notebooks: `scripts/v9/modelscope_run.sh` (resumable steps, synthetic data only).
 
 ## 4. Engineering notes
 

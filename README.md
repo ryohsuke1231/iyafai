@@ -1,46 +1,70 @@
-# iyafai v4: a small, brain-inspired language model for one laptop
+# iyafai: a Japanese–English AI that runs, thinks and keeps learning on a small laptop
 
-iyafai is an independent research project: build a language model that runs **locally on a small AMD laptop**
-(Ryzen 7 7840HS + Radeon 780M iGPU, 12–32 GB RAM, NVMe SSD) at 30–200 tokens/s, and see how far a
-**non-Transformer, brain-inspired core** plus **knowledge kept on the SSD** can go in Japanese and English
-text, code and multi-step tasks. No pretrained LLM is used as-is as the generator. Up to v8 the core was trained from scratch
-(with teacher distillation); since v9 (2026-12-22) frozen *knowledge* pieces of open-weight models (n-gram tables, embeddings)
-may be plugged in, while reasoning stays with our own mechanisms. Latest progress: **`docs/PROGRESS_2026-12.md`**.
+iyafai is an independent, open (MIT) research project. The goal is an assistant for **natural Japanese and English
+chat, coding and long multi-step tasks** that runs **entirely offline on a small mini PC** (Ryzen 7 7840HS laptop chip,
+16 GB single-channel RAM, one NVMe SSD) at **100+ tokens/s**, and that **keeps learning during use**.
+The target machine is called **K6** in the docs. The project started in November 2026. Every experiment is logged with dates,
+negative results included. Latest progress: **[`docs/PROGRESS_2026-12.md`](docs/PROGRESS_2026-12.md)**.
 
-The target laptop is called **K6** in the docs. Training runs on AMD Instinct MI300X (AMD Developer Cloud), a consumer RTX 4060 Ti, and laptop CPUs.
-Design notes and reports are in `docs/` (translated from the Japanese originals; some code comments are still in Japanese).
+## The idea: different learning architectures, not a smaller Transformer
 
-## How this project is made: written largely with AI assistants
+A small PC is limited by **memory bandwidth** (about 22 GB/s here), not compute. A dense model that reads all its weights for every token
+cannot be both smart and fast on it. iyafai therefore splits the work into four parts and tests a mechanism for each:
 
-Most of the code, the experiment scripts, the analysis and the documents in this repository were written by
-**Claude (Anthropic), mainly Claude Opus, working as a coding agent in Claude Code**, under the direction of the
-project owner, who sets the goals and rules, makes the decisions and reviews the results.
-DeepSeek models were also used as a helper for idea reviews and for translating the docs from Japanese to English.
-No outputs of these assistants were used as training data for the models in this project.
+1. **Thinking in an internal workspace, not in written tokens.** Registers, pointers and a learned halt that read the
+   model's hidden state, compute several steps internally, and write the result back ("workbench", "notepad").
+2. **Knowledge outside the per-token compute.** Large lookup tables (Engram-style n-gram tables) and sparse experts live in RAM/SSD
+   and are read only when needed, so the part computed for every token stays at ≤1B parameters.
+3. **Memory that learns during use.** Facts from a conversation are written, overwritten and forgotten in an erasable latent
+   memory (and an automatic latent graph lookup), without retraining and without retrieving raw text.
+4. **Learning efficiency.** Structure that learns *operations* (bind, look up, overwrite, follow, halt) instead of memorising
+   each fact: one forward pass writes a fact, and only the operators need gradient training. Also error-driven data selection
+   and step-level supervision.
 
-## Architecture (`src/iyafai/v4/`)
+Japanese and English share one representation, so knowledge learned in one language is usable in the other.
 
-| Part | File | What it is |
+## Current shape (v9, since 2026-12-22)
+
+Training a capable language model from scratch is out of reach for one person (the gap to open models is 10^5–10^6× in training compute).
+So v9 combines two parts:
+
+- **Body**: frozen pieces of open-weight models (Apache-2.0 Qwen3.5 / Qwen4 family) that supply language and knowledge. This covers
+  n-gram tables and embeddings, and in the final plan a 2–3-bit Qwen4-35B-A3B kept in RAM/SSD.
+- **Head**: everything we train ourselves. The workspace, the memories, the halt and a small draft model (0.1–0.4B) for parallel decoding.
+
+Development uses small bodies (0.8B–9B) on the hardware we have; the final stage needs the 35B body
+([`docs/PROGRESS_2026-12.md`](docs/PROGRESS_2026-12.md) §3).
+
+## Results so far
+
+| What | Result | Baseline |
 |---|---|---|
-| Core | `core.py`, `layers.py` | Fast-weight recurrent layers (gated DeltaNet via `fla`, fused path for ROCm) with a few attention layers; prelude → shared core iterated r times ("Think" as recurrent settling) → coda; ternary weights late in training |
-| Large memory layer | `memlayer.py` | Product-key memory with a 16.8M × 1536 bf16 value table (52 GB in HBM), row-wise sparse AdaGrad, custom Triton kernels that avoid sort/scan (multi-process deadlocks on ROCm) |
-| Engram-style tables | `engram.py` | Hashed n-gram embedding tables, row-sparse updates; designed to be served from SSD |
-| Pretraining | `lm.py`, `data.py`, `optim.py` | Muon (batched), WSD schedule, `torch.compile`, long-context stage (16k windows), retrieval-in-context and tool-call training flags |
-| Latent / written Think | `think.py`, `ptasks.py` | Procedurally generated multi-step tasks (EN/JA), CODI-style latent thoughts, and "notepad" mode (write every m-th step, the rest happens in the internal state) |
-| Reading documents into memory | `cart.py`, `memnet.py` | State snapshots vs. memory networks vs. in-context reading |
-| Retrieval & tools | `scripts/ric_*.py`, `scripts/tool_*.py` | BM25 / dense retrieval over 3.4B tokens; the model decides itself when to emit `<tool_call>` |
+| Register workbench, trained on programs of length ≤8 | length 64: .70 (learned, 364k params); 1.00 with a weight-free analytic version | text-recurrent core .32 at length 24 |
+| Natural-language arithmetic workbench (EN/JA, trained L≤8) | 1.00 at every length up to 64, halts exactly at L+1 | — |
+| Erasable slot notepad, multi-turn fact tracking | .999 at all dialogue lengths | attention 4-layer .16–.56 |
+| Workbench inside our own generator (answer generated by the core) | held-out L4 .30 → .72 | same supervision as a probe only .38 |
+| X-TRACE: latent Python-trace workbench over a frozen body, random identifiers | L2/L8/L16 .95/.71/.56 on held-out, .92/.71/.56 on unseen names | 4B body answering directly .98/.33/.17 |
+| X-WGM-1: working-graph memory, facts + overwrites + 1–3 hops | .99 / .99 unseen names / .94 three hops, 90% reached at step 250 (query walk given); .70 so far when the walk is also learned | attention and pair-key attention at chance after 4k steps |
+| Frozen Qwen4 n-gram table plugged into our own core | val CE 5.42 → 5.20 | — |
+| Self-repairing code agent (own small model, runs its code, reads the error) | 12/12 simple tasks | 9/12 single shot |
 
-## Findings so far (details: `docs/V4_REPORT.md`, `docs/EFFICIENCY_PLAN.md`)
+**Honest gap**: our own small core is still far weaker than open models in knowledge and natural writing (fact QA ≈10% vs ≈97% for a 4B open model).
+That is why v9 uses an open-weight body. Many ideas failed and are kept on purpose. Added mechanisms without auxiliary losses
+collapsed (gates → 0). Latent CODI thoughts lost to direct answers. Grokfast and token-level hard-example selection did not help.
 
-- **Knowledge out of the weights**: on held-out Japanese Wikipedia QA, dense retrieval over SSD text plus
-  "open-book" training raised exact match ~11× over closed-book at equal training compute; closed-book fact
-  training made unseen questions *worse*. Retrieval on ordinary text loss gives ~0 (the retrieved text has little next-token information).
-- **Self-invoked retrieval**: a 0.4B-scale core learned to call the retriever on ~100% of QA prompts and ~0% of free text.
-- **Engram-style tables from scratch**: −0.042 nats val (≈1.2–1.3× token efficiency), larger in Japanese; product-key memory −0.008.
-- **Negative results** (kept on purpose): latent CODI thoughts collapsed below direct answering at this scale; 8-token latent patches,
-  forward-only reading and Rho-1 token selection gave no net gain.
-- **ROCm engineering notes**: hipBLASLt stream-K GEMMs, rocprim sort/scan/top-k, and `nn.Embedding` backward deadlock when several
-  processes share one MI300X; rocBLAS (`TORCH_BLAS_PREFER_HIPBLASLT=0`) and atomic/scan Triton kernels avoid it.
+## Compute
+
+Training so far: one laptop, a shared consumer RTX 4060 Ti 8 GB, laptop CPUs, a short AMD Developer Cloud MI300X credit and
+free notebooks. The target PC itself runs inference tests and small CPU experiments.
+
+## Repository map
+
+| Path | What |
+|---|---|
+| `scripts/v9/` | v9 experiments: `x_trace.py` (latent trace workbench), `x_wgm.py` (working-graph memory), `x_think_pre.py`, `x_core_wb.py`, `eng4.py` (Qwen4 n-gram table), `core0.py`/`core1.py` (own core), `bench.py` (benchmarks), `episodic.py` (cross-session memory) |
+| `scripts/experiments/` | synthetic mechanism experiments: register machine, notepad, pair-key attention, think-lang, Ouro-style halting |
+| `src/iyafai/v4/` | v4 core and modules (below), incl. `pairmem.py`, `slotmem.py`, `thinkslots.py` |
+| `docs/` | progress reports and design notes (English translations of the Japanese originals) |
 
 ## Running
 
@@ -54,12 +78,40 @@ Data preparation scripts are in `scripts/` (`v4_*.py`); datasets are not include
 Paths are relative to the repository (`data/`, `runs/`); the cloud scripts in `scripts/amd/` use a work directory `$WS`
 (default `/workspace`, the AMD Developer Cloud container path).
 
-## Status
+## Earlier generation (v4, 2026-12-13 → 12-18)
 
-Work in progress, research code. Experiments are logged in `docs/` with dates.
+### v4 core (`src/iyafai/v4/`)
 
-- 2026-12-22: v9 direction — target Qwen4-35B-A3B on K6 at ≥100 tok/s decode; own core ≤1B active per token + frozen
-  Qwen4 n-gram table (reimplemented, `scripts/v9/eng4.py`) + own latent-think / notepad / workbench mechanisms;
-  episodic cross-session memory; iGPU (780M) training fixed with `amdgpu.cwsr_enable=0`. See `docs/PROGRESS_2026-12.md`.
-- Newer modules: `src/iyafai/v4/pairmem.py` (pair-key relational attention), `slotmem.py` (erasable slot notepad),
-  `thinkslots.py`; synthetic-mechanism experiments in `scripts/experiments/`; v9 experiments in `scripts/v9/`.
+| Part | File | What it is |
+|---|---|---|
+| Core | `core.py`, `layers.py` | Fast-weight recurrent layers (gated DeltaNet via `fla`, fused path for ROCm) with a few attention layers; prelude → shared core iterated r times ("Think" as recurrent settling) → coda; ternary weights late in training |
+| Large memory layer | `memlayer.py` | Product-key memory with a 16.8M × 1536 bf16 value table (52 GB in HBM), row-wise sparse AdaGrad, custom Triton kernels that avoid sort/scan (multi-process deadlocks on ROCm) |
+| Engram-style tables | `engram.py` | Hashed n-gram embedding tables, row-sparse updates; designed to be served from SSD |
+| Pretraining | `lm.py`, `data.py`, `optim.py` | Muon (batched), WSD schedule, `torch.compile`, long-context stage (16k windows), retrieval-in-context and tool-call training flags |
+| Latent / written Think | `think.py`, `ptasks.py` | Procedurally generated multi-step tasks (EN/JA), CODI-style latent thoughts, and "notepad" mode (write every m-th step, the rest happens in the internal state) |
+| Reading documents into memory | `cart.py`, `memnet.py` | State snapshots vs. memory networks vs. in-context reading |
+| Retrieval & tools | `scripts/ric_*.py`, `scripts/tool_*.py` | BM25 / dense retrieval over 3.4B tokens; the model decides itself when to emit `<tool_call>` |
+
+### v4 findings (details: `docs/V4_REPORT.md`, `docs/EFFICIENCY_PLAN.md`)
+
+- **Knowledge out of the weights**: on held-out Japanese Wikipedia QA, dense retrieval over SSD text plus
+  "open-book" training raised exact match ~11× over closed-book at equal training compute; closed-book fact
+  training made unseen questions *worse*. Retrieval on ordinary text loss gives ~0 (the retrieved text has little next-token information).
+- **Self-invoked retrieval**: a 0.4B-scale core learned to call the retriever on ~100% of QA prompts and ~0% of free text.
+- **Engram-style tables from scratch**: −0.042 nats val (≈1.2–1.3× token efficiency), larger in Japanese; product-key memory −0.008.
+- **Negative results** (kept on purpose): latent CODI thoughts collapsed below direct answering at this scale; 8-token latent patches,
+  forward-only reading and Rho-1 token selection gave no net gain.
+- **ROCm engineering notes**: hipBLASLt stream-K GEMMs, rocprim sort/scan/top-k, and `nn.Embedding` backward deadlock when several
+  processes share one MI300X; rocBLAS (`TORCH_BLAS_PREFER_HIPBLASLT=0`) and atomic/scan Triton kernels avoid it.
+
+
+## How this project is made: written largely with AI assistants
+
+The project owner, a self-taught student, sets the goals and rules, makes the decisions and reviews the results.
+Most of the code, experiment scripts, analysis and documents were written by **Claude (Anthropic), mainly Claude Opus,
+working as a coding agent in Claude Code**. DeepSeek models were used as helpers for idea reviews and translation.
+No outputs of these assistants were used as training data.
+
+## Licence
+
+MIT. Datasets and model weights are not included; see the licences of their sources.
