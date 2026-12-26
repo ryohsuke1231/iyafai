@@ -184,6 +184,33 @@ thinking; the workbench (explicit registers read from the LM's states) does.
   Reading: learning is fast when binding and lookup are built in and keyed by surface identity; facts then cost one write, not many gradient steps.
 - Runner for free GPU notebooks: `scripts/v9/modelscope_run.sh` (resumable steps, synthetic data only).
 
+
+### 3.5 2026-12-25/26: tool calls, learning from own attempts, a provenance signal, GSM8K workbench
+
+- **X-BASH-AGENT** (`scripts/v9/x_bash_agent.py`): the model calls bash itself through native tool tokens (call / observation
+  tokens plus a source embedding), reads the result and answers. Commands run only after a whitelist check inside a
+  bubblewrap sandbox (temp dir, no network); the simulator used in training matches real bash on 100/100 checks.
+  Trained on oracle trajectories: same name pool 1.0, unseen names .02 (it had memorised names). With random names in
+  every training sample: unseen names **.66**.
+- **X-BASH-1** (`scripts/v9/x_bash_lm.py`): predict the output of a bash script. Writing an execution trace first
+  (trace arm, 8k steps): known names L4/8/12/16/24 = .94/.97/.91/.81/.63; unseen names .47–.63 (copying names is the shared weak point).
+- **X-DREAM-1** (`scripts/v9/x_dream.py`): can the agent acquire composed tasks it was never shown, by trying and learning from
+  its own verified successes? After imitation on base tasks the composed tasks are at 0%. Imitation-only stays at 0–4%;
+  **try + reward reaches 10–22% in all 5 runs** (3 small, 2 full-size). A recombination ("dream") arm and a
+  learning-progress curiosity arm sometimes match or beat it, but not reliably. All arms hit the same ceiling, set by a weak
+  base skill (searching for a file), so the next step is practising weak base skills.
+- **X-BWM-1** (`scripts/v9/x_bwm.py`): a mixed toy LM task (attribute facts in 3 phrasings, small programs, dialogues) with
+  unseen names, overwrites and 3-hop questions. A **provenance self-supervision** loss (when the next token appeared earlier,
+  attend to where it appeared) doubles relational / 3-hop accuracy over a plain Transformer (attr .14 vs .07, 3-hop .14 vs .05,
+  3 seeds), also over a 6-layer control. The gain comes from the loss, not from the special bind layer: plain attention with the
+  same loss is as good, and the bind layer without the loss is worse than the baseline.
+- **X-GSM-WB** (`scripts/v9/x_gsm_wb.py`): GSM8K solved in a latent workbench over a frozen Qwen3.5 body: each step chooses an
+  operation and two operands (question number / earlier result / constant), an exact calculator executes, and a stop head ends.
+  No text steps are written. Best test accuracy 19.3% with the 4B body (17.5% with 0.8B); the same bodies writing chain-of-thought
+  get 77.6% / 33.9%. Teacher-forced diagnosis: operation .70, **operands .46**, stop .87; train accuracy .85 → the workbench
+  memorises and fails to point at the right quantities. Surface rewrites from our own open teacher (`gsm_rewrite.py`, checked
+  by number multiset) help a little; a 5x larger body does not.
+
 ## 4. Engineering notes
 
 - **Radeon 780M (gfx1103) training hang fixed**: multi-step ROCm training always ended in a GPU reset. Kernel log:

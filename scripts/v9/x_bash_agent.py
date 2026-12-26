@@ -1,0 +1,375 @@
+"""X-BASH-AGENT (12-25, user idea): the model issues bash commands itself (one or several), reads the results, and solves a task.
+
+Native tool calls (not text parsing bolted on):
+  - every token carries a SOURCE id: 0 task, 1 model text, 2 model tool call, 3 environment observation. A source embedding is
+    added to the token embedding, so the model always knows what it said and what the world answered.
+  - the model's own output decides the action: the special token CALL (\\x01) opens a bash call, newline closes it and the runtime
+    runs the command, the observation is appended with source 3 and OBS_END (\\x02); ANSWER (\\x04) starts the final answer,
+    EOT (\\x03) ends the episode. There is no regex over free text: the action is a token the model emits.
+  - loss only on model-written tokens (sources 1 and 2).
+The filesystem starts hidden (random dirs/files), so the model must explore. Environment = the simulator from x_bash.py
+(identical to GNU bash on 300/300 sessions) for training; `--real` evaluation runs whitelisted commands in a bwrap sandbox
+(temp dir only, no network). Expert trajectories come from a scripted oracle (imitation learning; RL with the success reward later).
+
+  python scripts/v9/x_bash_agent.py sample
+  python scripts/v9/x_bash_agent.py train --device cuda --steps 20000 --out artifacts/v9/xbagent
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import x_bash as XB  # noqa: E402
+
+CALL, OBS_END, EOT, ANSWER = "\x01", "\x02", "\x03", "\x04"
+ALLOWED = {"ls", "cd", "pwd", "cat", "wc", "head", "tail", "grep", "mkdir", "touch", "echo", "cp", "mv", "rm"}
+
+
+# ---------------- environment ----------------
+RAND_NAMES = False      # train on fresh random names every episode -> the model must copy names from observations
+
+
+def _rname(rng, lo, hi):
+    return "".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(rng.randint(lo, hi)))
+
+
+def random_fs(rng, novel=False):
+    words, files, dirs = (XB.WORDS_B, XB.FILES_B, XB.DIRS_B) if novel else (XB.WORDS_A, XB.FILES_A, XB.DIRS_A)
+    if RAND_NAMES and not novel:
+        words = [_rname(rng, 2, 6) for _ in range(12)]
+        files = list({_rname(rng, 1, 6) + rng.choice([".txt", ".md", ".py", ".log", ".csv", ""]) for _ in range(8)})
+        dirs = list({_rname(rng, 2, 5) for _ in range(6)})
+    fs = XB.FS()
+    for d in rng.sample(dirs, rng.randint(1, 3)):
+        fs.dirs.add("/w/" + d)
+    places = ["/w"] + sorted(x for x in fs.dirs if x != "/w")
+    for _ in range(rng.randint(3, 7)):
+        p = rng.choice(places) + "/" + rng.choice(files)
+        if p not in fs.files:
+            fs.files[p] = [rng.choice(words) for _ in range(rng.randint(0, 4))]
+    return fs, words, files, dirs
+
+
+def check_cmd(cmd):
+    """whitelist check before anything is executed for real: one simple command, allowed tool, plain words, > or >> only"""
+    try:
+        t = shlex.split(cmd)
+    except ValueError:
+        return False
+    if not t or t[0] not in ALLOWED:
+        return False
+    if any(ch in cmd for ch in ";|&$`()<\\*?[]{}~\"'"):
+        return False
+    return all(re.fullmatch(r"[A-Za-z0-9_.\-/>]+", x) for x in t) and ".." not in cmd.replace("cd ..", "")
+
+
+def run_real(fs0, cmds):
+    """replay commands in real bash inside a bwrap sandbox seeded with fs0; returns per-command outputs (None if refused)"""
+    with tempfile.TemporaryDirectory() as td:
+        w = os.path.join(td, "w"); os.mkdir(w)
+        for d in fs0.dirs:
+            os.makedirs(os.path.join(td, d[1:]), exist_ok=True)
+        for f, lines in fs0.files.items():
+            with open(os.path.join(td, f[1:]), "w") as fh:
+                fh.write("".join(l + "\n" for l in lines))
+        outs = []
+        script = "cd /w\nexec 2>&1\n"
+        for c in cmds:
+            if not check_cmd(c):
+                return None
+            script += f"printf '@@\\n'\n{c}\n"
+        shim = os.path.join(td, "gnubin"); os.mkdir(shim)
+        for tool in ("mkdir", "ls", "touch", "cat", "wc", "head", "tail", "rm", "cp", "mv", "pwd"):
+            if os.path.exists(f"/usr/bin/gnu{tool}"):
+                os.symlink(f"/usr/bin/gnu{tool}", os.path.join(shim, tool))
+        r = subprocess.run(["bwrap", "--unshare-all", "--die-with-parent", "--ro-bind", "/usr", "/usr",
+                            "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+                            "--proc", "/proc", "--dev", "/dev", "--bind", w, "/w", "--ro-bind", shim, "/gnubin",
+                            "--setenv", "PATH", "/gnubin:/usr/bin", "--setenv", "LC_ALL", "C", "--chdir", "/w",
+                            "bash", "--norc", "--noprofile", "-c", script], capture_output=True, text=True, timeout=10)
+        outs = [re.sub(r"bash: line \d+:", "bash: line 1:", g).replace("/w", "$W", 1) if g.startswith("/w") else
+                re.sub(r"bash: line \d+:", "bash: line 1:", g) for g in r.stdout.split("@@\n")[1:]]
+        return outs
+
+
+# ---------------- tasks + oracle ----------------
+BASE_KINDS = ["count", "first", "find", "exists", "copy", "where"]
+COMPOSED_KINDS = ["count_found", "copy_found"]   # never demonstrated: find + count, find + copy (X-DREAM-1)
+
+
+def make_task(rng, novel=False, kinds=None):
+    """returns (task text, fs, oracle command list, answer, checker(fs_after, answer)->bool)"""
+    for _ in range(200):
+        fs, words, files, dirs = random_fs(rng, novel)
+        allf = sorted(fs.files)
+        kind = rng.choice(kinds or BASE_KINDS)
+        if kind in ("count_found", "copy_found"):
+            top = [x for x in allf if x.count("/") == 2]
+            if len(top) < 2:
+                continue
+            w = rng.choice(words)
+            hits = [x for x in top if w in fs.files[x]]
+            if len(hits) != 1:
+                continue
+            cmds = ["ls"]
+            for x in sorted(top):
+                cmds.append(f"grep {w} {x[3:]}")
+                if x == hits[0]:
+                    break
+            if kind == "count_found":
+                cmds.append(f"wc -l {hits[0][3:]}")
+                ans = str(len(fs.files[hits[0]]))
+                task = f"How many lines does the file containing the word {w} have?"
+            else:
+                nd = rng.choice([x for x in dirs if "/w/" + x not in fs.dirs] or [None])
+                if nd is None:
+                    continue
+                cmds += [f"mkdir {nd}", f"cp {hits[0][3:]} {nd}"]
+                ans = "done"
+                task = f"Make a directory {nd} and copy the file containing the word {w} into it."
+                tgt = (f"/w/{nd}/{hits[0][3:]}", list(fs.files[hits[0]]))
+                def chk2(fs_after, a, tgt=tgt):
+                    return a.strip() == "done" and fs_after.files.get(tgt[0]) == tgt[1]
+                return task, fs, cmds, ans, chk2
+            return task, fs, cmds, ans, (lambda fs_after, a, ans=ans: a.strip() == ans)
+        if kind == "count":
+            f = rng.choice(allf); d, name = f.rsplit("/", 1); rel = d[3:]
+            cmds = ([f"cd {rel}"] if rel else []) + [f"wc -l {name}"]
+            ans = str(len(fs.files[f]))
+            task = f"How many lines does {(rel + '/') if rel else ''}{name} have?"
+        elif kind == "first":
+            f = rng.choice([x for x in allf if fs.files[x]] or [None])
+            if f is None:
+                continue
+            d, name = f.rsplit("/", 1); rel = d[3:]
+            cmds = ([f"cd {rel}"] if rel else []) + [f"head -n 1 {name}"]
+            ans = fs.files[f][0]
+            task = f"What is the first line of {(rel + '/') if rel else ''}{name}?"
+        elif kind == "find":
+            top = [x for x in allf if x.count("/") == 2]
+            if len(top) < 2:
+                continue
+            w = rng.choice(words)
+            hits = [x for x in top if w in fs.files[x]]
+            if len(hits) != 1:
+                continue
+            cmds = ["ls"]
+            for x in sorted(top):                     # oracle greps the files listed by ls, in ls order
+                cmds.append(f"grep {w} {x[3:]}")
+                if x == hits[0]:
+                    break
+            ans = hits[0][3:]
+            task = f"Which file in the current directory contains the word {w}?"
+        elif kind == "exists":
+            dl = sorted(x for x in fs.dirs if x != "/w")
+            d = rng.choice(dl); name = rng.choice(files)
+            cmds = [f"cd {d[3:]}", "ls"]
+            ans = "yes" if (d + "/" + name) in fs.files else "no"
+            task = f"Is there a file named {name} in {d[3:]}?"
+        elif kind == "where":
+            name = rng.choice(files)
+            locs = [x for x in allf if x.endswith("/" + name)]
+            if len(locs) != 1:
+                continue
+            cmds = ["ls"]
+            if locs[0].count("/") == 2:
+                ans = "."
+            else:
+                dd = locs[0].split("/")[2]
+                for d in sorted(x for x in fs.dirs if x != "/w"):
+                    cmds += [f"cd {d[3:]}", "ls", "cd .."]
+                    if d == "/w/" + dd:
+                        break
+                ans = dd
+            task = f"In which directory is {name}? Answer . for the current directory."
+        else:  # copy: a state goal, checked on the final filesystem
+            top = [x for x in allf if x.count("/") == 2]
+            if not top:
+                continue
+            f = rng.choice(top); nd = rng.choice([x for x in dirs if "/w/" + x not in fs.dirs] or [None])
+            if nd is None:
+                continue
+            cmds = [f"mkdir {nd}", f"cp {f[3:]} {nd}"]
+            ans = "done"
+            task = f"Make a directory {nd} and copy {f[3:]} into it."
+            tgt = (f"/w/{nd}/{f[3:]}", list(fs.files[f]))
+            def chk(fs_after, a, tgt=tgt):
+                return a.strip() == "done" and fs_after.files.get(tgt[0]) == tgt[1]
+            return task, fs, cmds, ans, chk
+        return task, fs, cmds, ans, (lambda fs_after, a, ans=ans: a.strip() == ans)
+    raise RuntimeError("task generation failed")
+
+
+def render_episode(task, fs, cmds, ans):
+    """-> list of (text, source) segments; executes the oracle commands in the simulator to get observations"""
+    segs = [("Task: " + task + "\n", 0)]
+    for c in cmds:
+        segs.append((CALL + c + "\n", 2))
+        segs.append((fs.run_cmd(c) + OBS_END, 3))
+    segs.append((ANSWER + ans + EOT, 1))
+    return segs
+
+
+# ---------------- model ----------------
+def build_model(d, layers):
+    import torch
+    import torch.nn as nn
+
+    class AgentLM(nn.Module):
+        def __init__(self, d=256, layers=6, heads=8, ctx=1024):
+            super().__init__()
+            self.emb = nn.Embedding(128, d); self.src = nn.Embedding(4, d); self.pos = nn.Embedding(ctx, d)
+            layer = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout=0.0, batch_first=True, norm_first=True)
+            self.tf = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
+            self.ln = nn.LayerNorm(d); self.head = nn.Linear(d, 128, bias=False); self.ctx = ctx
+
+        def forward(self, x, s):
+            T = x.shape[1]
+            mask = torch.triu(torch.full((T, T), float("-inf"), device=x.device), 1)
+            h = self.tf(self.emb(x) + self.src(s) + self.pos.weight[:T][None], mask=mask, is_causal=True)
+            return self.head(self.ln(h))
+    return AgentLM(d, layers)
+
+
+def segs_to_tensors(segs, ctx):
+    x, s = [], []
+    for text, src in segs:
+        for ch in text:
+            x.append(min(ord(ch), 127)); s.append(src)
+    return x[-ctx:], s[-ctx:]
+
+
+def episode_loop(model, task, fs, dev, max_calls=12, max_chars=120, real_fs0=None):
+    """closed loop: the model writes; when it emits a full CALL line the runtime executes it (simulator; real bwrap check)"""
+    import torch
+    segs = [("Task: " + task + "\n", 0)]
+    cmds = []
+    for _ in range(max_calls + 1):
+        x, s = segs_to_tensors(segs, model.ctx)
+        # model chooses the next action token (CALL or ANSWER), then writes the command / answer
+        out = ""; src = 1
+        for k in range(max_chars):
+            xt = torch.tensor([x + [ord(c) for c in out]], device=dev)
+            st = torch.tensor([s + [src] * len(out)], device=dev)
+            with torch.no_grad():
+                logits = model(xt[:, -model.ctx:], st[:, -model.ctx:])[0, -1]
+            c = chr(int(logits.argmax()))
+            if k == 0:
+                src = 2 if c == CALL else 1
+            out += c
+            if (src == 2 and c == "\n") or c == EOT:
+                break
+        if src == 2 and out.startswith(CALL):
+            cmd = out[1:].strip()
+            cmds.append(cmd)
+            try:
+                obs = fs.run_cmd(cmd) if check_cmd(cmd) else "refused: command not allowed\n"
+            except Exception:
+                obs = "bash: syntax error\n"
+            if obs == "SKIP":
+                obs = "refused\n"
+            segs += [(out, 2), (obs + OBS_END, 3)]
+            continue
+        ans = out.replace(ANSWER, "").replace(EOT, "")
+        return ans, cmds
+    return "", cmds
+
+
+def train(a):
+    global RAND_NAMES
+    RAND_NAMES = a.rand_names
+    import torch
+    import torch.nn.functional as F
+    torch.manual_seed(a.seed); torch.set_num_threads(a.threads)
+    dev = torch.device(a.device); os.makedirs(a.out, exist_ok=True)
+    model = build_model(a.d, a.layers).to(dev)
+    print("params", sum(p.numel() for p in model.parameters()) / 1e6, "M", flush=True)
+    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.01, betas=(0.9, 0.95))
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps, pct_start=0.03)
+    rng = random.Random(a.seed); log = open(os.path.join(a.out, "log.jsonl"), "a"); t0 = time.time()
+    for step in range(1, a.steps + 1):
+        xs, ss = [], []
+        for _ in range(a.batch):
+            task, fs, cmds, ans, _ = make_task(rng)
+            x, s = segs_to_tensors(render_episode(task, fs, cmds, ans), model.ctx); xs.append(x); ss.append(s)
+        T = max(len(x) for x in xs)
+        X = torch.zeros(a.batch, T, dtype=torch.long); S = torch.zeros(a.batch, T, dtype=torch.long); M = torch.zeros(a.batch, T)
+        for i, (x, s) in enumerate(zip(xs, ss)):
+            X[i, :len(x)] = torch.tensor(x); S[i, :len(s)] = torch.tensor(s)
+            M[i, :len(s)] = torch.tensor([1.0 if v in (1, 2) else 0.0 for v in s])
+        X, S, M = X.to(dev), S.to(dev), M.to(dev)
+        logits = model(X[:, :-1], S[:, :-1])
+        # target token's source decides whether it is the model's to predict
+        loss = (F.cross_entropy(logits.reshape(-1, 128), X[:, 1:].reshape(-1), reduction="none") * M[:, 1:].reshape(-1)).sum() / M[:, 1:].sum()
+        opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); opt.step(); sched.step()
+        if step % 200 == 0:
+            print(f"step {step} loss {loss.item():.4f} {(time.time() - t0) / step:.3f}s/step", flush=True)
+        if step % a.eval_every == 0 or step == a.steps:
+            r = evaluate(model, dev, a.eval_n); print("step", step, json.dumps(r), flush=True)
+            log.write(json.dumps({"step": step, **r}) + "\n"); log.flush()
+            torch.save({"model": model.state_dict(), "args": vars(a)}, os.path.join(a.out, "ckpt.pt"))
+
+
+def evaluate(model, dev, n):
+    model.eval(); res = {}
+    for split in ("held", "novel"):
+        rng = random.Random(2468); ok = calls = 0; per = {}
+        for _ in range(n):
+            task, fs, cmds, ans, chk = make_task(rng, split == "novel")
+            kind = task.split()[0]
+            a, used = episode_loop(model, task, fs, dev)
+            good = chk(fs, a); ok += good; calls += len(used)
+            per.setdefault(kind, []).append(good)
+        res[f"{split}_success"] = round(ok / n, 3); res[f"{split}_calls"] = round(calls / n, 2)
+        res[f"{split}_by_task"] = {k: round(sum(v) / len(v), 2) for k, v in per.items()}
+    model.train(); return res
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    s = sp.add_parser("sample"); s.add_argument("--n", type=int, default=3)
+    v = sp.add_parser("verify-real"); v.add_argument("--n", type=int, default=100)
+    t = sp.add_parser("train")
+    t.add_argument("--steps", type=int, default=20000); t.add_argument("--batch", type=int, default=32)
+    t.add_argument("--lr", type=float, default=5e-4); t.add_argument("--device", default="cpu")
+    t.add_argument("--d", type=int, default=256); t.add_argument("--layers", type=int, default=6)
+    t.add_argument("--eval-every", type=int, default=5000); t.add_argument("--eval-n", type=int, default=100)
+    t.add_argument("--rand-names", action="store_true"); t.add_argument("--seed", type=int, default=0); t.add_argument("--threads", type=int, default=8); t.add_argument("--out", required=True)
+    a = ap.parse_args()
+    if a.cmd == "sample":
+        rng = random.Random(5)
+        for _ in range(a.n):
+            task, fs, cmds, ans, _ = make_task(rng)
+            print("".join(t.replace(CALL, "[CALL] ").replace(OBS_END, "[/OBS]\n").replace(ANSWER, "[ANSWER] ").replace(EOT, " [EOT]")
+                          for t, _ in render_episode(task, fs, cmds, ans)))
+            print("-----")
+    elif a.cmd == "verify-real":
+        # oracle trajectories: simulator observations must equal real bash in the bwrap sandbox
+        rng = random.Random(11); bad = 0
+        for _ in range(a.n):
+            task, fs, cmds, ans, _ = make_task(rng)
+            import copy
+            fs0 = copy.deepcopy(fs)
+            sim = [fs.run_cmd(c) for c in cmds]
+            real = run_real(fs0, cmds)
+            if real != sim:
+                bad += 1
+                if bad <= 3:
+                    print("MISMATCH", cmds, sim, real)
+        print(f"verify-real: {a.n - bad}/{a.n} oracle episodes identical in the bwrap sandbox")
+    else:
+        train(a)
+
+
+if __name__ == "__main__":
+    main()

@@ -90,6 +90,9 @@ class ThinkReg(nn.Module):
         self.halt = nn.Sequential(nn.Linear(enc + n_slots * nval, hid // 2), nn.SiLU(), nn.Linear(hid // 2, 1))
         self.register_buffer("var_idx", torch.arange(n_slots))
         self.read_w = read_w
+        self.snap = 'none'      # X-ERR: 'st' = straight-through one-hot state in training
+        self.snap_eval = False  # X-ERR: hard one-hot state at eval
+        self.noise = 0.0        # X-ERR: log-prob noise on the incoming state during training
 
     def encode(self, line_ids, q_ids):
         B, L, M = line_ids.shape
@@ -110,6 +113,8 @@ class ThinkReg(nn.Module):
     def step(self, E, q, state, t):
         """line read at pointer t (or END embedding), one shared think transition."""
         B, L, enc = E.shape
+        if self.training and self.noise > 0:
+            state = F.softmax(torch.log(state.clamp_min(1e-9)) + self.noise * torch.randn_like(state), -1)
         if t < L:
             et = E[:, t]
         else:
@@ -128,6 +133,9 @@ class ThinkReg(nn.Module):
         else:
             logits = raw
             new_state = F.softmax(logits, -1)
+        if (self.training and self.snap == 'st') or (not self.training and self.snap_eval):
+            hard = F.one_hot(new_state.argmax(-1), NVAL).to(new_state.dtype)
+            new_state = hard + new_state - new_state.detach() if self.training else hard
         return new_state, logits, et
 
     def answer_dist(self, q, state):
@@ -203,7 +211,11 @@ def evaluate(m, n=200, seed=1234):
             state_acc = float((st.argmax(-1) == tg[:, L - 1]).float().mean())
             dh, used = m.forward_halt(lids, qids, max_r=min(80, max(12, L + 8)))
             acc_h = float((dh.argmax(-1) == ans).float().mean())
-            res[str(L)] = {"ans": round(acc, 4), "ans_halt": round(acc_h, 4), "halt_r": int(used),
+            m.snap_eval = True
+            ds, _, _ = m.forward_eval(lids, qids, L)
+            m.snap_eval = False
+            acc_s = float((ds.argmax(-1) == ans).float().mean())
+            res[str(L)] = {"ans": round(acc, 4), "ans_snap": round(acc_s, 4), "ans_halt": round(acc_h, 4), "halt_r": int(used),
                            "state": round(state_acc, 4) if state_acc is not None else None}
     m.train()
     return res
@@ -239,6 +251,9 @@ def main():
     ap.add_argument("--halt-w", type=float, default=0.3)
     ap.add_argument("--gated", action="store_true", help="gated residual register update (preserve untouched slots)")
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--snap", default="none", choices=["none", "st"], help="X-ERR: straight-through one-hot register state")
+    ap.add_argument("--snap-start", type=float, default=0.5, help="X-ERR: fraction of steps before straight-through snapping starts")
+    ap.add_argument("--noise", type=float, default=0.0, help="X-ERR: log-prob noise on the state during training")
     ap.add_argument("--halt-at-end", action="store_true", help="supervise halt to fire when the END sentinel is read (t>=L)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -247,12 +262,14 @@ def main():
     rng = random.Random(a.seed)
     dev = torch.device(a.device)
     m = ThinkReg(enc=a.enc, hid=a.hid, gated=a.gated).to(dev)
+    m.snap, m.noise = a.snap, a.noise
     m.halt_at_end = a.halt_at_end
     print("params", sum(p.numel() for p in m.parameters()) / 1e3, flush=True)
     opt = torch.optim.AdamW(m.parameters(), lr=a.lr, weight_decay=0.01)
     t0 = time.time(); log = open(os.path.join(a.out, "log.jsonl"), "w")
     ck = os.path.join(a.out, "ckpt.pt")
     for step in range(1, a.steps + 1):
+        m.snap = a.snap if step > a.snap_start * a.steps else 'none'   # hard state from step 1 collapses (12-25)
         lids, qids, tg, qv, ans, Ls = [t.to(dev) for t in make_batch(rng, a.batch, lmin=2, lmax=a.lmax)]
         B = lids.shape[0]
         E, q, steps, Lmax = m.forward_train(lids, qids, Ls)

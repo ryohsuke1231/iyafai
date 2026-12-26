@@ -28,6 +28,7 @@ NV = 3                      # user variables
 NSLOT = NV + 1              # + loop variable slot
 NPOS, NCH, MAXV = XT.NPOS, XT.NCH, XT.MAXV
 MAXSTEPS = 40
+CTL = False                 # X-TRACE-CTL (12-25): extra supervised countdown slot '@rem' read by the pointer
 
 
 def gen_program(rng, nstmt, split):
@@ -44,7 +45,7 @@ def gen_program(rng, nstmt, split):
     lv = rng.choice(["i", "j", "k"]) if split != "novel" else rng.choice(["t", "idx", "step"])
     while lv in names:
         lv = lv + "1"
-    allnames = names + [lv]
+    allnames = names + [lv] + (['@rem'] if CTL else [])
     for _ in range(200):
         lines, blocks = [], []
         init = {}
@@ -86,8 +87,11 @@ def gen_program(rng, nstmt, split):
                     body_end += 1
                 it = loopstate.get(pc, -1) + 1
                 if it < op[1]:
-                    loopstate[pc] = it; vals[lv] = it; ex.append((pc, dict(vals))); pc += 1
+                    loopstate[pc] = it; vals[lv] = it
+                    if CTL: vals['@rem'] = op[1] - it       # iterations left incl. this one
+                    ex.append((pc, dict(vals))); pc += 1
                 else:
+                    if CTL: vals['@rem'] = 0                 # zero -> leave the loop
                     loopstate.pop(pc, None); ex.append((pc, dict(vals))); pc = body_end
                 continue
             kind = op[0]
@@ -174,6 +178,9 @@ class PCWorkbench(nn.Module):
         self.ctrl = nn.GRUCell(d + NSLOT * NPOS * NCH, d)      # control state: carries "where am I" (loop counters live in slots)
         self.q_ptr = nn.Linear(d, d)
         self.d = d
+        if CTL:
+            self.remnet = nn.Sequential(nn.Linear(d + NPOS * NCH, hid), nn.SiLU(), nn.Linear(hid, NPOS * NCH + 1))
+            self.remp = nn.Linear(NPOS * NCH, d)
 
     def run(self, E, K, steps, ptr_teacher=None):
         B, L, _ = E.shape; d = self.d; dev = E.device
@@ -186,7 +193,10 @@ class PCWorkbench(nn.Module):
         outs, plogs = [], []
         for t in range(steps):
             e = torch.einsum("bl,bld->bd", p, Lines)
-            aw = F.softmax(torch.einsum("bd,bsd->bs", self.q_write(e), K) / d ** .5, -1)
+            sw = torch.einsum("bd,bsd->bs", self.q_write(e), K) / d ** .5
+            if CTL:
+                sw = sw.clone(); sw[:, -1] = -1e4                  # generic write never touches the countdown slot
+            aw = F.softmax(sw, -1)
             ar = F.softmax(torch.einsum("brd,bsd->brs", self.q_read(e).view(B, 2, d), K) / d ** .5, -1)
             rd = torch.einsum("brs,bspc->brpc", ar, st); own = torch.einsum("bs,bspc->bpc", aw, st)
             kw = torch.einsum("bs,bsd->bd", aw, K)
@@ -197,8 +207,14 @@ class PCWorkbench(nn.Module):
             newv = torch.stack(newv, 1)
             g = torch.sigmoid(torch.stack(gates, 1).mean(1))[:, None, None, None] * aw[:, :, None, None]
             st = g * newv[:, None] + (1 - g) * st
+            if CTL:
+                ro = st[:, -1]
+                o2 = self.remnet(torch.cat([e, ro.reshape(B, -1)], -1))
+                cand = F.softmax(o2[:, :-1].view(B, NPOS, NCH), -1); g2 = torch.sigmoid(o2[:, -1])[:, None, None]
+                st = torch.cat([st[:, :-1], (g2 * cand + (1 - g2) * ro)[:, None]], 1)
             c = self.ctrl(torch.cat([e, st.reshape(B, -1)], -1), c)
-            logits = torch.einsum("bd,bld->bl", self.q_ptr(c + e), Lines) / d ** .5   # next line (or END)
+            qp = c + e + (self.remp(st[:, -1].reshape(B, -1)) if CTL else 0)
+            logits = torch.einsum("bd,bld->bl", self.q_ptr(qp), Lines) / d ** .5   # next line (or END)
             if self.ptr == "shift":
                 # length-generic pointer: mix "advance by one" (shift of the current pointer) with a content jump
                 a = torch.sigmoid(self.adv(torch.cat([c, e], -1)))                        # [B,1]
@@ -248,8 +264,12 @@ def main():
     ap.add_argument("--rand-names", action="store_true"); ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--ptr", choices=["abs", "shift"], default="abs")
     ap.add_argument("--nmax", type=int, default=8)
+    ap.add_argument("--ctl", action="store_true", help="X-TRACE-CTL: supervised countdown slot read by the pointer")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True); torch.manual_seed(a.seed); XT.RAND_NAMES = a.rand_names
+    global CTL, NSLOT
+    if a.ctl:
+        CTL = True; NSLOT = NV + 2
     if a.reader == "char":
         reader = CharReader().to(a.device)
     else:
