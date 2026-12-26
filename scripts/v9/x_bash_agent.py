@@ -72,6 +72,36 @@ def check_cmd(cmd):
     return all(re.fullmatch(r"[A-Za-z0-9_.\-/>]+", x) for x in t) and ".." not in cmd.replace("cd ..", "")
 
 
+EDIT_TOOLS = {"write_file", "str_replace"}   # X-EDIT (12-26): structured file tools, executed in python on the sandbox FS only
+
+
+def run_tool(fs, cmd):
+    """write_file PATH L1 L2 ...  (each argument is one line; creates or overwrites)
+    str_replace PATH OLD NEW     (OLD must match exactly one line of the file; it becomes NEW)"""
+    t = cmd.split()
+    if len(t) < 2 or not re.fullmatch(r"[A-Za-z0-9_.\-]+", t[1]) or any(not re.fullmatch(r"[A-Za-z0-9_.\-]+", x) for x in t[2:]):
+        return "error: bad arguments\n"
+    path = fs.p(t[1])
+    if t[0] == "write_file":
+        fs.files[path] = t[2:]
+        return f"wrote {len(t) - 2} lines to {t[1]}\n"
+    if len(t) != 4:
+        return "error: str_replace needs PATH OLD NEW\n"
+    if path not in fs.files:
+        return f"error: {t[1]}: no such file\n"
+    n = fs.files[path].count(t[2])
+    if n != 1:
+        return f"error: old string found {n} times\n"
+    lines = fs.files[path]; lines[lines.index(t[2])] = t[3]
+    return "replaced 1 line\n"
+
+
+def run_any(fs, cmd):
+    if cmd.split()[:1] and cmd.split()[0] in EDIT_TOOLS:
+        return run_tool(fs, cmd)
+    return fs.run_cmd(cmd) if check_cmd(cmd) else "refused: command not allowed\n"
+
+
 def run_real(fs0, cmds):
     """replay commands in real bash inside a bwrap sandbox seeded with fs0; returns per-command outputs (None if refused)"""
     with tempfile.TemporaryDirectory() as td:
@@ -104,6 +134,8 @@ def run_real(fs0, cmds):
 # ---------------- tasks + oracle ----------------
 BASE_KINDS = ["count", "first", "find", "exists", "copy", "where"]
 COMPOSED_KINDS = ["count_found", "copy_found"]   # never demonstrated: find + count, find + copy (X-DREAM-1)
+EDIT_KINDS = ["fix_first", "reverse"]            # X-EDIT: read a file, then edit by copying exact strings from the observation
+KINDS_ALL = BASE_KINDS
 
 
 def make_task(rng, novel=False, kinds=None):
@@ -111,7 +143,32 @@ def make_task(rng, novel=False, kinds=None):
     for _ in range(200):
         fs, words, files, dirs = random_fs(rng, novel)
         allf = sorted(fs.files)
-        kind = rng.choice(kinds or BASE_KINDS)
+        kind = rng.choice(kinds or KINDS_ALL)
+        if kind in EDIT_KINDS:
+            top = [x for x in allf if x.count("/") == 2 and len(fs.files[x]) >= 2]
+            if not top:
+                continue
+            f = rng.choice(top); name = f[3:]
+            if kind == "fix_first":
+                old = fs.files[f][0]
+                if fs.files[f].count(old) != 1:
+                    continue
+                new = rng.choice([w for w in words if w not in fs.files[f]] or [None])
+                if new is None:
+                    continue
+                cmds = [f"cat {name}", f"str_replace {name} {old} {new}"]
+                tgt = (f, [new] + fs.files[f][1:])
+                task = f"In {name}, replace the first line with {new}."
+            else:
+                nf = rng.choice([x for x in files if "/w/" + x not in fs.files] or [None])
+                if nf is None or "." not in nf and nf in [d for d in dirs]:
+                    continue
+                cmds = [f"cat {name}", "write_file " + " ".join([nf] + fs.files[f][::-1])]
+                tgt = ("/w/" + nf, fs.files[f][::-1])
+                task = f"Create {nf} with the lines of {name} in reverse order."
+            def chk3(fs_after, a, tgt=tgt):
+                return a.strip() == "done" and fs_after.files.get(tgt[0]) == tgt[1]
+            return task, fs, cmds, "done", chk3
         if kind in ("count_found", "copy_found"):
             top = [x for x in allf if x.count("/") == 2]
             if len(top) < 2:
@@ -214,13 +271,13 @@ def render_episode(task, fs, cmds, ans):
     segs = [("Task: " + task + "\n", 0)]
     for c in cmds:
         segs.append((CALL + c + "\n", 2))
-        segs.append((fs.run_cmd(c) + OBS_END, 3))
+        segs.append((run_any(fs, c) + OBS_END, 3))
     segs.append((ANSWER + ans + EOT, 1))
     return segs
 
 
 # ---------------- model ----------------
-def build_model(d, layers):
+def build_model(d, layers, copy=False):
     import torch
     import torch.nn as nn
 
@@ -231,12 +288,26 @@ def build_model(d, layers):
             layer = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout=0.0, batch_first=True, norm_first=True)
             self.tf = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
             self.ln = nn.LayerNorm(d); self.head = nn.Linear(d, 128, bias=False); self.ctx = ctx
+            self.copy = copy                                   # X-COPY: p = g*softmax(head) + (1-g)*copy-attention over earlier chars
+            if copy:
+                self.cq = nn.Linear(d, d); self.ck = nn.Linear(d, d); self.cg = nn.Linear(d, 1)
 
         def forward(self, x, s):
             T = x.shape[1]
             mask = torch.triu(torch.full((T, T), float("-inf"), device=x.device), 1)
             h = self.tf(self.emb(x) + self.src(s) + self.pos.weight[:T][None], mask=mask, is_causal=True)
-            return self.head(self.ln(h))
+            hn = self.ln(h); lg = self.head(hn)
+            if not self.copy:
+                return lg
+            sc = self.cq(hn) @ self.ck(hn).transpose(1, 2) / hn.shape[-1] ** 0.5 + mask
+            cf = os.environ.get("COPY_FROM")             # e.g. "0,3": copy only from task text / observations, not own calls/answers
+            if cf:
+                ok = torch.isin(s, torch.tensor([int(v) for v in cf.split(",")], device=s.device))
+                sc = sc.masked_fill(~ok[:, None, :], float("-inf"))
+            a = torch.nan_to_num(sc.softmax(-1), nan=0.0)
+            pc = torch.zeros_like(lg).scatter_add_(2, x[:, None, :].expand(-1, T, -1), a)
+            g = torch.sigmoid(self.cg(hn) + float(os.environ.get("COPY_GATE_BIAS", "2.0")))
+            return (g * lg.softmax(-1) + (1 - g) * pc + 1e-9).log()
     return AgentLM(d, layers)
 
 
@@ -272,7 +343,7 @@ def episode_loop(model, task, fs, dev, max_calls=12, max_chars=120, real_fs0=Non
             cmd = out[1:].strip()
             cmds.append(cmd)
             try:
-                obs = fs.run_cmd(cmd) if check_cmd(cmd) else "refused: command not allowed\n"
+                obs = run_any(fs, cmd)
             except Exception:
                 obs = "bash: syntax error\n"
             if obs == "SKIP":
@@ -287,11 +358,14 @@ def episode_loop(model, task, fs, dev, max_calls=12, max_chars=120, real_fs0=Non
 def train(a):
     global RAND_NAMES
     RAND_NAMES = a.rand_names
+    global KINDS_ALL
+    if a.edit:
+        KINDS_ALL = BASE_KINDS + EDIT_KINDS
     import torch
     import torch.nn.functional as F
     torch.manual_seed(a.seed); torch.set_num_threads(a.threads)
     dev = torch.device(a.device); os.makedirs(a.out, exist_ok=True)
-    model = build_model(a.d, a.layers).to(dev)
+    model = build_model(a.d, a.layers, copy=a.copy).to(dev)
     print("params", sum(p.numel() for p in model.parameters()) / 1e6, "M", flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.01, betas=(0.9, 0.95))
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps, pct_start=0.03)
@@ -344,7 +418,7 @@ def main():
     t.add_argument("--lr", type=float, default=5e-4); t.add_argument("--device", default="cpu")
     t.add_argument("--d", type=int, default=256); t.add_argument("--layers", type=int, default=6)
     t.add_argument("--eval-every", type=int, default=5000); t.add_argument("--eval-n", type=int, default=100)
-    t.add_argument("--rand-names", action="store_true"); t.add_argument("--seed", type=int, default=0); t.add_argument("--threads", type=int, default=8); t.add_argument("--out", required=True)
+    t.add_argument("--rand-names", action="store_true"); t.add_argument("--edit", action="store_true"); t.add_argument("--copy", action="store_true"); t.add_argument("--seed", type=int, default=0); t.add_argument("--threads", type=int, default=8); t.add_argument("--out", required=True)
     a = ap.parse_args()
     if a.cmd == "sample":
         rng = random.Random(5)

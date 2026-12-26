@@ -26,12 +26,16 @@ def main():
     ap.add_argument("--chat", action="store_true", help="wrap each prompt as a user turn (core1 chat format)")
     a = ap.parse_args()
     torch.manual_seed(a.seed); torch.set_num_threads(8)
-    s = torch.load(a.ckpt, map_location="cpu", weights_only=False); ca = s["args"]
+    s = torch.load(a.ckpt, map_location="cpu", weights_only=False)
+    ca = s.get("args") or dict(emb="q4emb768.npy", d=768, layers=12, heads=12, seq=1024, inject_at="0,4",
+                               no_eng=not any(k.startswith("inj.") for k in s["model"]))
+    s["model"] = {k: v.float() if v.is_floating_point() else v for k, v in s["model"].items()}
+    use_copy = "cq.weight" in s["model"]
     E = np.load(os.path.join(a.data, ca["emb"])).astype(np.float32); vm = np.load(os.path.join(a.data, ca["emb"].replace(".npy", "_vmap.npy")))
     inv = np.zeros(E.shape[0], dtype=np.int64); used = np.where(vm < E.shape[0] - 1)[0]; inv[vm[used]] = used
     use_eng = not ca.get("no_eng", False)
     core = Core0(E, E.shape[0], ca["d"], ca["layers"], ca["heads"], ca["seq"], fdim=256 if use_eng else 0,
-                 inject_at=[int(v) for v in ca["inject_at"].split(",")]).eval()
+                 inject_at=[int(v) for v in ca["inject_at"].split(",")], copy=use_copy).eval()
     core.load_state_dict(s["model"], strict=False)
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(a.tok)
@@ -39,7 +43,9 @@ def main():
         from eng4 import Engram4
         Eg = Engram4(meta=a.meta, table=a.table); Eg.cache = {}
         WP = (Eg.W.T @ np.load(a.proj).astype(np.float32)).astype(np.float32)
+    allrep = []
     for p in a.prompt:
+        gs = []
         ids = tok.encode(f"<|im_start|>user\n{p}<|im_end|>\n<|im_start|>assistant\n" if a.chat else p)
         for _ in range(a.n):
             x = torch.from_numpy(vm[np.array(ids[-ca["seq"]:])])[None]
@@ -51,13 +57,26 @@ def main():
                 j = vm[t]
                 lg[j] = lg[j] / a.rep if lg[j] > 0 else lg[j] * a.rep
             lg[E.shape[0] - 1] = -1e9                    # never emit UNK
-            pr = torch.softmax(lg / a.temp, -1)
+            pr = torch.softmax(lg / max(a.temp, 1e-6), -1)
+            if use_copy:                                  # X-COPY mixture: g * p_gen + (1-g) * attention over earlier tokens
+                hq = h[0]; att = (core.cq(hq[-1:]) @ core.ck(hq).T / 128 ** 0.5).softmax(-1)[0]
+                pc = torch.zeros_like(pr).scatter_add_(0, x[0], att); pc[E.shape[0] - 1] = 0
+                g = torch.sigmoid(core.cg(hq[-1])); pr = g * pr + (1 - g) * pc; gs.append(float(g))
+            if a.temp <= 0:
+                nxt = int(pr.argmax()); t = int(inv[nxt]); ids.append(t)
+                if t in (248044, 248046):
+                    break
+                continue
             sp, si = pr.sort(descending=True); keep = sp.cumsum(0) - sp < a.top_p
             nxt = int(si[keep][torch.multinomial(sp[keep] / sp[keep].sum(), 1)])
             t = int(inv[nxt]); ids.append(t)
             if t in (248044, 248046):
                 break
-        print("=" * 60); print(tok.decode(ids), flush=True)
+        n0 = len(tok.encode(f"<|im_start|>user\n{p}<|im_end|>\n<|im_start|>assistant\n" if a.chat else p))
+        gen = ids[n0:]; g4 = [tuple(gen[i:i + 4]) for i in range(len(gen) - 3)]
+        rep4 = 1 - len(set(g4)) / max(len(g4), 1); allrep.append(rep4)
+        print("=" * 60); print(f"[rep4 {rep4:.2f}" + (f" mean_g {np.mean(gs):.2f}]" if gs else "]")); print(tok.decode(ids), flush=True)
+    print("MEAN_REP4", round(float(np.mean(allrep)), 3))
 
 
 if __name__ == "__main__":

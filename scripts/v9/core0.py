@@ -24,8 +24,14 @@ from x_eng4_lm import Block, Inject  # noqa: E402
 
 
 class Core0(nn.Module):
-    def __init__(self, emb, V, d, L, heads, T, fdim=256, inject_at=(0, 4), hash_rows=0, nh=16, hash_dim=32):
+    def __init__(self, emb, V, d, L, heads, T, fdim=256, inject_at=(0, 4), hash_rows=0, nh=16, hash_dim=32, copy=False):
         super().__init__()
+        # X-COPY (12-26): output = g * softmax(head) + (1-g) * attention over earlier input tokens (copy x_s as the next token).
+        # No extra labels: the mixture is trained by the ordinary LM loss, so pointing is learned where copying helps.
+        self.copy = copy
+        if copy:
+            self.cq = nn.Linear(d, 128, bias=False); self.ck = nn.Linear(d, 128, bias=False); self.cg = nn.Linear(d, 1)
+            nn.init.constant_(self.cg.bias, 2.0)
         self.emb = nn.Embedding.from_pretrained(torch.from_numpy(emb), freeze=True)
         self.inp = nn.Linear(emb.shape[1], d, bias=False)
         self.pos = nn.Parameter(torch.randn(T, d) * 0.01)
@@ -51,12 +57,24 @@ class Core0(nn.Module):
         return self.norm(h), gates
 
 
+def copy_mix_nll(model, h, x, y, nll_gen):
+    """per-position NLL of the copy mixture. h [B,T,d], x/y [B,T], nll_gen [B,T] = -log p_gen(y)"""
+    T = x.shape[1]
+    q, k = model.cq(h).float(), model.ck(h).float()
+    sc = q @ k.transpose(1, 2) / q.shape[-1] ** 0.5
+    sc = sc.masked_fill(torch.triu(torch.ones(T, T, dtype=torch.bool, device=x.device), 1), float("-inf"))
+    a = sc.softmax(-1)                                                   # row t reads x_s for s <= t
+    pc = (a * (x[:, None, :] == y[:, :, None])).sum(-1)                  # prob. of copying the true next token
+    lg = F.logsigmoid(model.cg(h).float().squeeze(-1)); l1g = F.logsigmoid(-model.cg(h).float().squeeze(-1))
+    return -torch.logaddexp(lg - nll_gen, l1g + torch.log(pc + 1e-12)), l1g.exp().mean()
+
+
 def chunk_loss(head, temp, unk, h, y, ki=None, kl=None):
-    """summed CE (and KD over the teacher's top-k, mapped to the student vocab) for one chunk of positions"""
+    """per-position CE vector (and summed KD over the teacher's top-k, mapped to the student vocab) for one chunk"""
     with torch.autocast(h.device.type, dtype=torch.bfloat16, enabled=h.device.type == "cuda"):
         lg = head(h)
     lsm = torch.log_softmax(lg.float(), -1)
-    ce = -lsm.gather(-1, y[:, None]).sum()
+    ce = -lsm.gather(-1, y[:, None]).squeeze(-1)
     if ki is None:
         return ce, torch.zeros((), device=h.device)
     pt = torch.softmax(kl / temp + torch.where(ki != unk, 0.0, -1e4), -1)
@@ -86,6 +104,7 @@ def main():
     ap.add_argument("--eval-every", type=int, default=500); ap.add_argument("--device", default="cuda")
     ap.add_argument("--ckpt", action="store_true", help="gradient checkpointing"); ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", action="store_true"); ap.add_argument("--max-train", type=float, default=0)
+    ap.add_argument("--copy", action="store_true", help="X-COPY pointer-mixture output")
     a = ap.parse_args()
     _softstart(a.device)
     torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
@@ -111,7 +130,7 @@ def main():
         eng.mult, eng.off, eng.vs = m["mult"], m["off"], m["vs"]; eng.ngram, eng.per, eng.eos = int(m["ngram"]), int(m["per"]), int(m["eos"])
         eng.nh = (eng.ngram - 1) * eng.per
     model = Core0(E, V, a.d, a.layers, a.heads, a.seq, fdim=0 if a.no_eng else 256,
-                  inject_at=[int(x) for x in a.inject_at.split(",")], hash_rows=a.hash_rows).to(a.device)
+                  inject_at=[int(x) for x in a.inject_at.split(",")], hash_rows=a.hash_rows, copy=a.copy).to(a.device)
     params = [p for p in model.parameters() if p.requires_grad]
     print(f"trainable {sum(p.numel() for p in params)/1e6:.1f}M  vocab {V}  train tokens avail {ntr/1e6:.1f}M", flush=True)
     steps = int(a.tokens // (a.batch * a.seq))
@@ -144,7 +163,10 @@ def main():
             for s0 in range(0, len(va) - a.seq - 1, (len(va) - a.seq - 1) // 48)[:48]:
                 x, y, f, hid, _ = get(va, fva, [s0], False)
                 h, _ = model(x, f, hid)
-                tot += F.cross_entropy(model.head(h).float().reshape(-1, V), y.reshape(-1), reduction="sum").item(); n += y.numel()
+                nll = F.cross_entropy(model.head(h).float().reshape(-1, V), y.reshape(-1), reduction="none").reshape(y.shape)
+                if model.copy:
+                    nll, _ = copy_mix_nll(model, h, x, y, nll)
+                tot += nll.sum().item(); n += y.numel()
         model.train(); return tot / n
 
     t0 = time.time(); last_save = time.time()
@@ -156,17 +178,20 @@ def main():
         use_kd = kd is not None and a.kd_w > 0
         hf = h.reshape(-1, h.shape[-1]); yf = y.reshape(-1)
         kif, klf = (kd[0].reshape(-1, kd[0].shape[-1]), kd[1].reshape(-1, kd[1].shape[-1])) if use_kd else (None, None)
-        ce = 0.0; kdl = torch.zeros((), device=h.device); CH = 1024
+        ce = []; kdl = torch.zeros((), device=h.device); CH = 1024
         for c in range(0, hf.shape[0], CH):          # logits per chunk under checkpoint: only one chunk of [CH, V] is alive
             args = (hf[c:c + CH], yf[c:c + CH]) + ((kif[c:c + CH], klf[c:c + CH]) if use_kd else ())
             out = torch.utils.checkpoint.checkpoint(chunk_loss, model.head, a.kd_temp, UNK, *args, use_reentrant=False)
-            ce = ce + out[0]; kdl = kdl + out[1]
-        ce = ce / hf.shape[0]; kdl = kdl / hf.shape[0]
+            ce.append(out[0]); kdl = kdl + out[1]
+        nll = torch.cat(ce).reshape(y.shape); cg = None
+        if model.copy:
+            nll, cg = copy_mix_nll(model, h, x, y, nll)
+        ce = nll.mean(); kdl = kdl / hf.shape[0]
         loss = (1 - a.kd_w) * ce + a.kd_w * kdl if use_kd else ce
         opt.zero_grad(set_to_none=True); loss.backward()
         torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step(); sched.step()
         if step % 50 == 0:
-            gm = [round(float(g.detach()), 3) for g in gates]
+            gm = [round(float(g.detach()), 3) for g in gates] + ([f"copy{float(cg):.3f}"] if cg is not None else [])
             print(f"step {step}/{steps} ce {ce.item():.3f} kd {kdl.item():.3f} gates {gm} {(time.time()-t0)/(step-step0):.2f}s/step", flush=True)
         if step % a.eval_every == 0 or step == steps:
             v = evaluate(); log.append({"step": step, "val_ce": v, "tokens": step * a.batch * a.seq}); print(f"step {step} val_ce {v:.4f}", flush=True)

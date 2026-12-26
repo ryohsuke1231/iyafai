@@ -123,7 +123,7 @@ def main():
     ap.add_argument("--k", type=int, default=8); ap.add_argument("--upd-per-round", type=int, default=4)
     ap.add_argument("--exp-lr", type=float, default=2e-4); ap.add_argument("--eval-every", type=int, default=50)
     ap.add_argument("--eval-n", type=int, default=200); ap.add_argument("--lp-floor", type=float, default=0.02); ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", required=True); ap.add_argument("--copy", action="store_true")
     a = ap.parse_args()
     A.RAND_NAMES = True
     torch.manual_seed(a.seed); torch.set_num_threads(a.threads); dev = torch.device(a.device); os.makedirs(a.out, exist_ok=True)
@@ -132,7 +132,7 @@ def main():
         print(json.dumps(r), flush=True); log.write(json.dumps(r) + "\n"); log.flush()
 
     pre = os.path.join(a.out, "pre.pt")
-    model = A.build_model(a.d, a.layers).to(dev)
+    model = A.build_model(a.d, a.layers, copy=a.copy).to(dev)
     if a.init or os.path.exists(pre):
         model.load_state_dict(torch.load(a.init or pre, map_location=dev)["model"]); print("loaded", a.init or pre, flush=True)
     else:

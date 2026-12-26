@@ -201,9 +201,17 @@ thinking; the workbench (explicit registers read from the LM's states) does.
   base skill (searching for a file), so the next step is practising weak base skills.
 - **X-BWM-1** (`scripts/v9/x_bwm.py`): a mixed toy LM task (attribute facts in 3 phrasings, small programs, dialogues) with
   unseen names, overwrites and 3-hop questions. A **provenance self-supervision** loss (when the next token appeared earlier,
-  attend to where it appeared) doubles relational / 3-hop accuracy over a plain Transformer (attr .14 vs .07, 3-hop .14 vs .05,
-  3 seeds), also over a 6-layer control. The gain comes from the loss, not from the special bind layer: plain attention with the
-  same loss is as good, and the bind layer without the loss is worse than the baseline.
+  attend to where it appeared) helps over a plain Transformer (bind layer + loss: attr .17/.115/.13 vs .07–.13 over 4 seeds),
+  but the same loss on plain attention did not replicate (.165/.06/.12). *Correction (12-27): an earlier version of this
+  note said the gain came from the loss alone; more seeds do not support that.*
+- **X-COPY** (`x_bwm.py --arm copy`, `x_bash_agent.py --copy`, `core0.py --copy`): a pointer-mixture output,
+  p(y) = g·p_gen(y) + (1−g)·Σ_s a_ts[x_s = y], trained by the ordinary LM loss only (no provenance labels).
+  - X-BWM: attr .185/.205/.20 and 3-hop .20/.205/.15 (3 seeds) vs plain .07–.13 / .03–.08; adding the provenance loss gives nothing more.
+  - X-EDIT (agent with `write_file` / `str_replace` tools, unseen file names): success .667/.833/.767/.733 vs .367/.333/.35/.233 (4 seeds).
+  - Real LM (own 137M core, 20M tokens of a JA/EN/code mix): validation CE 3.843 vs 4.526 without it (−0.68 nats), and less
+    repetition when generating. On a pretrained 0.8B body editing real code files (MBPP bug fix / create / add function,
+    tests run in a bwrap sandbox) the head adds nothing (40.8% vs 40.2%): the body already copies exactly.
+  - Negative: in X-DREAM (composing new command sequences) the copy head drops composed-task success to 0 (vs .145/.20).
 - **X-GSM-WB** (`scripts/v9/x_gsm_wb.py`): GSM8K solved in a latent workbench over a frozen Qwen3.5 body: each step chooses an
   operation and two operands (question number / earlier result / constant), an exact calculator executes, and a stop head ends.
   No text steps are written. Best test accuracy 19.3% with the 4B body (17.5% with 0.8B); the same bodies writing chain-of-thought

@@ -195,8 +195,13 @@ class BWM(nn.Module):
 
 
 class LM(nn.Module):
-    def __init__(self, d=128, layers=4, heads=4, bwm_at=(), maxT=512, plain=False):
+    def __init__(self, d=128, layers=4, heads=4, bwm_at=(), maxT=512, plain=False, copy=False):
         super().__init__()
+        # copy=True: pointer-mixture output (no extra labels). p(y) = g*softmax(vocab) + (1-g)*sum_s a_s[x_s == y].
+        # Trained only by the LM loss: pointing emerges where copying lowers the loss (user 12-26: learn it naturally).
+        self.copy = copy
+        if copy:
+            self.cq = nn.Linear(d, d); self.ck = nn.Linear(d, d); self.cg = nn.Linear(d, 1)
         self.emb = Emb(d); self.pos = nn.Embedding(maxT, d)
         self.blocks = nn.ModuleList(nn.TransformerEncoderLayer(d, heads, 4 * d, 0.0, batch_first=True, norm_first=True)
                                     for _ in range(layers))
@@ -212,7 +217,17 @@ class LM(nn.Module):
             h = blk(h, src_mask=mask, is_causal=True)
             if str(i) in self.bwm:
                 h, a = self.bwm[str(i)](h, e); atts += a
-        return self.ln(h) @ self.emb.table().T, atts                    # tied output: novel names can be produced
+        hn = self.ln(h)
+        lg = hn @ self.emb.table().T                                      # tied output: novel names can be produced
+        if not self.copy:
+            return lg, atts
+        sc = self.cq(hn) @ self.ck(hn).transpose(1, 2) / hn.shape[-1] ** 0.5   # [B,T,T], row t may copy x[s], s <= t
+        sc = sc + torch.triu(torch.full((T, T), float("-inf"), device=x.device), 1)
+        a = sc.softmax(-1); atts = atts + [torch.cat([a[:, :1] * 0, a[:, :-1]], 1)]
+        pc = torch.zeros(x.shape[0], T, lg.shape[-1], device=x.device).scatter_add_(2, x[:, None, :].expand(-1, T, -1), a)
+        g = torch.sigmoid(self.cg(hn) + 2.0)                              # start mostly generating
+        p = g * lg.softmax(-1) + (1 - g) * pc
+        return (p + 1e-9).log(), atts
 
 
 def prov_loss(x, atts):
@@ -255,7 +270,7 @@ def evaluate(m, n=200, dev="cpu"):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arm", default="bwm_prov", choices=["tf", "tf6", "bwm", "bwm_prov", "att_prov"])
+    ap.add_argument("--arm", default="bwm_prov", choices=["tf", "tf6", "bwm", "bwm_prov", "att_prov", "copy", "copy_prov"])
     ap.add_argument("--steps", type=int, default=8000); ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=1e-3); ap.add_argument("--prov-w", type=float, default=0.3)
     ap.add_argument("--threads", type=int, default=4); ap.add_argument("--eval-every", type=int, default=2000)
@@ -266,7 +281,7 @@ def main():
     dev = torch.device(a.device)
     # att_prov: same extra read layers + the same provenance loss, but plain attention (no shared bind) -> isolates bind vs aux
     m = LM(layers=6 if a.arm == "tf6" else 4, bwm_at=(1, 3) if a.arm in ("bwm", "bwm_prov", "att_prov") else (),
-           plain=a.arm == "att_prov").to(dev)
+           plain=a.arm == "att_prov", copy=a.arm.startswith("copy")).to(dev)
     print(a.arm, "params", round(sum(p.numel() for p in m.parameters()) / 1e6, 3), "M", flush=True)
     opt = torch.optim.AdamW(m.parameters(), lr=a.lr, weight_decay=0.01)
     sch = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps, pct_start=0.05)
@@ -276,7 +291,7 @@ def main():
         lg, atts = m(x)
         lm = F.cross_entropy(lg[:, :-1].reshape(-1, VOCAB), x[:, 1:].reshape(-1), ignore_index=PAD)
         loss = lm
-        if a.arm in ("bwm_prov", "att_prov"):
+        if a.arm in ("bwm_prov", "att_prov", "copy_prov"):
             loss = loss + a.prov_w * prov_loss(x, atts)
         opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step(); sch.step()
         if step % 200 == 0:
