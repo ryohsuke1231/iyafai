@@ -15,14 +15,15 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-MODEL = os.path.expanduser("~/hf/Qwen3.5-0.8B")
-DATA = "data/data/v7t_qwen"
+MODEL = os.environ.get("XMEMO_MODEL", os.path.expanduser("~/hf/Qwen3.5-0.8B"))
+DATA = os.environ.get("XMEMO_DATA", "data/data/v7t_qwen")
+DEV = os.environ.get("XMEMO_DEVICE", "cpu")   # 12-28: collect on the sub GPU (CPU was 9 tok/s)
 
 
 def load():
     from transformers import AutoModelForCausalLM
     torch.set_num_threads(8)
-    return AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.bfloat16).eval()
+    return AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.bfloat16).eval().to(DEV)
 
 
 def collect(a):
@@ -36,11 +37,11 @@ def collect(a):
     t0 = time.time()
     for i in range(0, nwin, 4):
         st = starts[i: i + 4]
-        x = torch.from_numpy(np.stack([tr[s: s + S] for s in st]).astype(np.int64))
+        x = torch.from_numpy(np.stack([tr[s: s + S] for s in st]).astype(np.int64)).to(DEV)
         with torch.no_grad():
             hs = m.model(input_ids=x, output_hidden_states=True).hidden_states
         for l in L:
-            outs[l][i * S: (i + len(st)) * S] = hs[l].float().reshape(-1, 1024).numpy().astype(np.float16)
+            outs[l][i * S: (i + len(st)) * S] = hs[l].float().reshape(-1, 1024).cpu().numpy().astype(np.float16)
         if i % 100 == 0:
             print(f"{(i + len(st)) * S} tokens {(i + len(st)) * S / (time.time() - t0):.0f} tok/s", flush=True)
     for o in outs.values():

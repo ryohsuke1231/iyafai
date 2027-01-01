@@ -35,7 +35,7 @@ def ask(r):
     req = urllib.request.Request(f"http://127.0.0.1:{a.port}/v1/chat/completions", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     try:
-        res = json.load(urllib.request.urlopen(req, timeout=900))
+        res = json.load(urllib.request.urlopen(req, timeout=2400))
         ch = res["choices"][0]
         rec = {**r, "answer": ch["message"]["content"].strip(), "finish": ch.get("finish_reason")}
     except Exception as e:

@@ -219,7 +219,56 @@ thinking; the workbench (explicit registers read from the LM's states) does.
   memorises and fails to point at the right quantities. Surface rewrites from our own open teacher (`gsm_rewrite.py`, checked
   by number multiset) help a little; a 5x larger body does not.
 
+### 3.6 2026-12-27 → 2027-01-01: one integrated model, selective thinking, own core ×3 + copy, source channel
+
+**Integration (v1)**: one checkpoint on a Qwen3.5-0.8B body, with parts added one at a time behind exactness tests
+(`scripts/v9/iyafai.py`, `bin/iyafai`): native tool-call LoRA, a think core at layer 12, the body's own MTP layer as a draft head,
+span copying for tool arguments, and per-session memory.
+- **Tools**: X-BASH2 SFT (0.8B LoRA on 22k bash turns, closed loop in a bwrap sandbox) solves 264/264 episodes of trained task types,
+  but only .028 of new types. X-BASH3 (new combinations of trained operations) 200/200. X-CODE-EDIT (write_file / str_replace on MBPP):
+  SFT 40.2% → expert iteration on own successes 42.8% → larger SFT 43.8% (base 8.0%).
+- **HSPAN** (pick start/end of a span to copy, no soft copy): novel-file edit success .883 vs soft copy .722 vs none .32 (3 seeds).
+- **X-SESSION** (continual memory): one fresh LoRA delta per teaching session holds its facts (.592 vs .108 for one sequentially
+  fine-tuned LoRA → interference, not capacity). Routing by the mean state at layer 2 after subtracting the per-language mean
+  reaches .879 route accuracy (cross-language .833; plain cosine gets 0.000 across languages) and .567 end-to-end (oracle .592).
+- **Draft head**: the body's official MTP layer (discarded by HF, loaded by us) matches the body's top-1 at .71 (1 step) / .26 (2 steps).
+
+**Thinking only where it helps (X-PAUSE → I3)**:
+- Toy (harder chains, shallow body): no thinking .533, thinking 4 passes at every position .836, a learned gain head that thinks at
+  only its top 10% of positions .795. A decode-exact form (the core's keys/values are the fixed lower-layer context) loses nothing.
+- Real body (0.8B, GSM8K, 100 test): base .37, thinking everywhere .23 (free generation degrades), gain policy top-10% / 30% .40.
+  That equals a same-size LoRA control (.40), so no thinking-specific gain is shown yet on GSM8K at this scale.
+- Probe of the trained core (`scripts/v9/think_probe.py`): the gain head ranks positions well (corr .65 with the true per-position
+  effect; its top 10% give 5.4× the effect of random positions). It prefers format positions (spaces). On bash tool calls the
+  math-trained core hurts (−0.43 nats) → think cores need their domain's data. While reading the problem the core does nothing useful
+  (effect concentrated within 8 tokens of the answer) → next: thinking while reading (`--gain-read`) and a latent self-explanation
+  target: distill the body's behaviour after reading a teacher-written gist (no answer), using only gists measured to help (41%).
+
+**Own core (recurrent depth)**: X-LOOPC v3 = prelude 2 → shared core of 4 blocks run ×r → coda 2, with step embeddings and
+re-injection (d512, 8 layers of parameters, 30M tokens). Validation CE:
+
+| model | val CE |
+|---|---|
+| plain 8 layers | 3.877 |
+| core ×3 | 3.767 (gain grows with data: −0.05 at 10M, −0.11 at 30M) |
+| core ×3 + X-COPY pointer mixture | **3.104** |
+| same + LM loss on one sampled intermediate depth (w 0.3) | 3.117 at ×3, 3.217 when stopping after ×1 (usable early exit) |
+
+**X-SOURCE (toy, 3 seeds)**: segments from user / tool / self / other people, with injected instructions inside tool and other-person text.
+When the role marker is far away (long segments), marker-only attribution (as in today's chat templates) breaks down (who said it .40–.60,
+follows injected instructions 45–76%), while a per-token source embedding keeps it (.81–.88, follows injections 7.5–11%).
+Adopted: a zero-init per-token source embedding (system / user / self / tool) in the real body (`think_body.py --src-emb`, exact at init),
+and a likelihood-only prompt-injection eval on held-out tool conversations (`scripts/v9/inject_eval.py`).
+
+**Other results**: K6 RAM is now dual-channel (read ~56 GB/s); Qwen4-35B-A3B Q3 decodes at 13.5 tok/s on the K6 CPU (was 6.1).
+ELYZA-tasks-100 yardstick (DeepSeek judge): Qwen3.5-4B 2.86, our from-scratch core1 1.00. Negative: a learned value mixer for
+self-practice (X-DREAM-V) does not beat fixed weights; auxiliary code-structure heads do not help code editing; loop re-running
+without a coda was worse than plain (fixed by v3).
+
 ## 4. Engineering notes
+
+- Kaggle GPU kernels need `--accelerator NvidiaTeslaT4` on push (without it they queue forever). The T4 has no fast bf16: use fp16 + GradScaler.
+- On the Radeon 780M, a bf16 `Linear(d, 1)` under autocast segfaults inside rocBLAS; run 1-column heads in fp32.
 
 - **Radeon 780M (gfx1103) training hang fixed**: multi-step ROCm training always ended in a GPU reset. Kernel log:
   `MES failed to respond to msg=REMOVE_QUEUE` → `Failed to evict process queues` → MODE2 reset (it also resets the display).

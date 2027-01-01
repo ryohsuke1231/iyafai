@@ -16,6 +16,11 @@ Phase 2 (experience), same number of updates for every arm, base-kind imitation 
            with probability ~ |fast EMA - slow EMA| of its own success on that kind (+ a small floor). No hand rule about
            which tasks matter: it drifts to whatever it is currently getting better at (12-26, after dream wasted its tries on
            easy base kinds).
+  value / vfix: X-DREAM-V (IDEAS §5, §7.4, user 12-26 "reward is multi-dimensional"): per task kind a value VECTOR, each component
+           learned from its own prediction error (success, learning progress, novelty of the solution, "a skill I can't do yet"
+           drive, boredom = recent share of practice). The task choice = softmax(w . v_k). vfix: w fixed (equal weights);
+           value: w = W @ state (state = progress through the run, recent global success, bias), W learned by REINFORCE with the
+           meta-reward "global competence went up" (sum over kinds of the fast success EMA, change after the attempt).
 Eval: success on composed kinds (unseen names), base kinds (no forgetting), distinct successful skeletons.
 
   python scripts/v9/x_dream.py --device cuda --pre-steps 20000 --exp-rounds 200 --out runs/v9/xdream
@@ -39,14 +44,7 @@ import torch.nn.functional as F  # noqa: E402
 
 def batch_loss(model, segs_list, dev):
     xs, ss = zip(*[A.segs_to_tensors(sg, model.ctx) for sg in segs_list])
-    T = max(len(x) for x in xs); B = len(xs)
-    X = torch.zeros(B, T, dtype=torch.long); S = torch.zeros(B, T, dtype=torch.long); M = torch.zeros(B, T)
-    for i, (x, s) in enumerate(zip(xs, ss)):
-        X[i, :len(x)] = torch.tensor(x); S[i, :len(s)] = torch.tensor(s)
-        M[i, :len(s)] = torch.tensor([1.0 if v in (1, 2) else 0.0 for v in s])
-    X, S, M = X.to(dev), S.to(dev), M.to(dev)
-    lg = model(X[:, :-1], S[:, :-1])
-    return (F.cross_entropy(lg.reshape(-1, 128), X[:, 1:].reshape(-1), reduction="none") * M[:, 1:].reshape(-1)).sum() / M[:, 1:].sum()
+    return A.agent_loss(model, list(xs), list(ss), dev)
 
 
 def imitation_segs(rng, n, kinds=None):
@@ -64,17 +62,26 @@ def attempt(model, task, fs, dev, temp=1.0, forced=None, max_calls=10, max_chars
     segs = [("Task: " + task + "\n", 0)]; cmds = []
     forced = list(forced or [])
     for _ in range(max_calls + 1):
-        if forced:
+        part = None
+        if forced and forced[0].endswith(" "):          # X-DREAM-SLOT: forced command word only; the model writes the arguments
+            part = forced.pop(0)
+        if forced and part is None:
             out = A.CALL + forced.pop(0) + "\n"; src = 2
         else:
             x, s = A.segs_to_tensors(segs, model.ctx)
-            out = ""; src = 1
+            out = A.CALL + part if part else ""; src = 2 if part else 1
             for k in range(max_chars):
                 xt = torch.tensor([x + [ord(c) for c in out]], device=dev)[:, -model.ctx:]
                 st = torch.tensor([s + [src] * len(out)], device=dev)[:, -model.ctx:]
                 lg = model(xt, st)[0, -1].float()
+                sp = A.span_step(model, st, temp) if getattr(model, "hspan", False) and (k > 0 or part) else None
+                if sp:
+                    seg = "".join(chr(int(v)) for v in xt[0][sp[0]:sp[1] + 1]); out += seg
+                    if src == 2 and "\n" in seg:
+                        out = out[:out.index("\n") + 1]; break
+                    continue
                 c = chr(int(torch.multinomial(torch.softmax(lg / temp, -1), 1))) if temp > 0 else chr(int(lg.argmax()))
-                if k == 0:
+                if k == 0 and not part:
                     src = 2 if c == A.CALL else 1
                 out += c
                 if (src == 2 and c == "\n") or c == A.EOT:
@@ -153,11 +160,36 @@ def main():
         opt = torch.optim.AdamW(model.parameters(), lr=a.exp_lr, weight_decay=0.01, betas=(0.9, 0.95))
         rng = random.Random(a.seed + 1); buf = []; skel_count = {}; fail_streak = {}; plans = {}   # plans: kind -> successful cmd lists
         tried = succ = 0; t0 = time.time(); ema_f, ema_s = {}, {}
+        allk = A.COMPOSED_KINDS + A.BASE_KINDS; vnov = {}; tried_k = {}; recent = []
+        Wm = torch.zeros(5, 3); Wm[:, 2] = 1.0; mix_lr = 0.5; rbase = 0.0
+        # value2 (12-28 fix): the 'value' meta reward above is per-kind success surprise (0.3*(got - ema)), which rewards picking
+        # hard kinds and collapsed onto the can't-do drive. value2 uses the real thing: change of success on a fixed probe set
+        # over all kinds (temp 0) every 5 rounds, credited to every choice made in that window (REINFORCE with a baseline).
+        window = []; probe_prev = None; probes = []
+        if arm == "value2":
+            mix_lr = float(os.environ.get("MIX_LR", "8.0"))   # 12-28: 0.5 left w at 1.00 for 120 rounds (probe changes are small)
+        def probe():
+            prng = random.Random(4242); ok = 0
+            for k in allk * 4:
+                task, fs, cmds, ans, chk = A.make_task(prng, kinds=[k]); fs2 = copy.deepcopy(fs)
+                a2, _, _ = attempt(model, task, fs2, dev, temp=0); ok += chk(fs2, a2)
+            return ok / (len(allk) * 4)
+        def vfeat(k):
+            sc = ema_s.get(k, 0); lp = abs(ema_f.get(k, 0) - sc)
+            gap = (1 - ema_f.get(k, 0)) if tried_k.get(k) else 0.5
+            bore = recent[-30:].count(k) / 30
+            return torch.tensor([ema_f.get(k, 0), lp * 5, vnov.get(k, 0.5), gap, -bore * 3])
         for rnd in range(1, a.exp_rounds + 1):
             if arm != "imit":
                 for _ in range(a.tasks_per_round):
-                    if arm == "lp":
-                        allk = A.COMPOSED_KINDS + A.BASE_KINDS
+                    if arm in ("value", "vfix", "value2"):
+                        st = torch.tensor([rnd / a.exp_rounds, sum(ema_f.values()) / len(allk), 1.0])
+                        w = Wm @ st if arm in ("value", "value2") else torch.ones(5)
+                        V = torch.stack([vfeat(k) for k in allk]); probs = torch.softmax(V @ w, 0)
+                        pi = int(torch.multinomial(probs, 1)); pick = allk[pi]; recent.append(pick); tried_k[pick] = 1
+                        comp_before = sum(ema_f.values())
+                        task, fs, cmds, ans, chk = A.make_task(rng, kinds=[pick])
+                    elif arm == "lp":
                         wts = [abs(ema_f.get(k, 0) - ema_s.get(k, 0)) + a.lp_floor for k in allk]
                         pick = rng.choices(allk, weights=wts)[0]
                         task, fs, cmds, ans, chk = A.make_task(rng, kinds=[pick])
@@ -182,7 +214,11 @@ def main():
                         fs2 = copy.deepcopy(fs)
                         # forced plan lines refer to names of another episode: keep only lines that are generic (ls / cd ..)
                         # plus the model continues itself -> the recombination supplies the step order, the model the names
-                        forced = [c for c in (fc or []) if c in ("ls", "cd ..")] if fc else None
+                        if os.environ.get("DREAM_SLOT"):
+                            # skeleton with slots: keep the command words of the recombined plan, the model re-binds the names
+                            forced = [c if c in ("ls", "cd ..") or len(c.split()) == 1 else c.split()[0] + " " for c in fc] if fc else None
+                        else:
+                            forced = [c for c in (fc or []) if c in ("ls", "cd ..")] if fc else None
                         ans2, segs, used = attempt(model, task, fs2, dev, temp=temp, forced=forced)
                         tried += 1
                         if chk(fs2, ans2):
@@ -197,7 +233,23 @@ def main():
                     fail_streak[kind] = 0 if got else fail_streak.get(kind, 0) + 1
                     if pick is not None:
                         ema_f[pick] = 0.7 * ema_f.get(pick, 0) + 0.3 * got; ema_s[pick] = 0.95 * ema_s.get(pick, 0) + 0.05 * got
+                    if arm == "value2":
+                        window.append((V, probs, pi, st))
+                    if arm in ("value", "vfix", "value2"):
+                        newsk = float(got and any(skel_count.get(skeleton(p), 0) == 1 for p in plans.get(kind, [])[-1:]))
+                        vnov[pick] = 0.8 * vnov.get(pick, 0.5) + 0.2 * newsk
+                        if arm == "value":     # REINFORCE on the mixer: meta reward = global competence change
+                            r = sum(ema_f.values()) - comp_before; adv = r - rbase; rbase = 0.9 * rbase + 0.1 * r
+                            grad_logp = V[pi] - probs @ V           # d log p / d w
+                            Wm += mix_lr * adv * torch.outer(grad_logp, st)
                 buf = buf[-2000:]
+                if arm == "value2" and rnd % 5 == 0:
+                    model.eval(); pr = probe(); model.train()
+                    if probe_prev is not None:
+                        r = pr - probe_prev; adv = r - rbase; rbase = 0.8 * rbase + 0.2 * r
+                        for V_, pb_, pi_, st_ in window:
+                            Wm += (mix_lr / len(window)) * adv * torch.outer(V_[pi_] - pb_ @ V_, st_)
+                    probe_prev = pr; window = []; probes.append(round(pr, 3))
             for _ in range(a.upd_per_round):
                 n_rep = a.batch // 2 if (arm != "imit" and buf) else a.batch
                 segs_l = imitation_segs(rng, n_rep)
@@ -206,7 +258,10 @@ def main():
                 loss = batch_loss(model, segs_l, dev)
                 opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); opt.step()
             if rnd % a.eval_every == 0 or rnd == a.exp_rounds:
-                put({"arm": arm, "round": rnd, "tried": tried, "succ_rate": round(succ / max(tried, 1), 3),
+                extra = {"w": [round(x, 2) for x in (Wm @ torch.tensor([rnd / a.exp_rounds, sum(ema_f.values()) / len(allk), 1.0])).tolist()]} if arm in ("value", "value2") else {}
+                if arm == "value2":
+                    extra["probes"] = probes[-6:]
+                put({"arm": arm, "round": rnd, **extra, "tried": tried, "succ_rate": round(succ / max(tried, 1), 3),
                      "skeletons": len(skel_count), "min": round((time.time() - t0) / 60, 1), **evaluate(model, dev, a.eval_n)})
 
 

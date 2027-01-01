@@ -46,6 +46,11 @@ Development uses small bodies (0.8B–9B) on the hardware we have; the final sta
 | X-TRACE: latent Python-trace workbench over a frozen body, random identifiers | L2/L8/L16 .95/.71/.56 on held-out, .92/.71/.56 on unseen names | 4B body answering directly .98/.33/.17 |
 | X-WGM-1: working-graph memory, facts + overwrites + 1–3 hops | .99 / .99 unseen names / .94 three hops, 90% reached at step 250 (query walk given); .70 so far when the walk is also learned | attention and pair-key attention at chance after 4k steps |
 | Frozen Qwen4 n-gram table plugged into our own core | val CE 5.42 → 5.20 | — |
+| Own core with recurrent depth + copy pointer (d512, 8 layers of params, 30M tokens) | val CE 3.104 (core ×3 alone 3.767) | plain 8 layers 3.877 |
+| Selective thinking (toy): learned gain head thinks at its top 10% of positions | .795 | every position .836, none .533 |
+| Per-token source channel vs role markers, injected instructions in tool text (3 seeds) | follows injections 7.5–11% | markers only 45–76% |
+| Continual memory: one LoRA delta per session + language-centred routing (0.8B) | .567 (route acc .879, cross-language .833) | one sequential LoRA .108 |
+| Tool use (0.8B LoRA, bwrap sandbox): trained bash task types / new combinations | 264/264, 200/200 (new task types .028) | base 0/4 |
 | Self-repairing code agent (own small model, runs its code, reads the error) | 12/12 simple tasks | 9/12 single shot |
 
 **Honest gap**: our own small core is still far weaker than open models in knowledge and natural writing (fact QA ≈10% vs ≈97% for a 4B open model).

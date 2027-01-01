@@ -37,6 +37,23 @@ def fnum(s):
     return float(s.replace(",", ""))
 
 
+# X-LENS 12-27: 20% of first errors were number words matched to the constant table ("five members" -> 4).
+# With --wordnums they become question slots (pointed at through their own hidden state), like digits.
+WORDNUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+           "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "hundred": 100,
+           "half": 0.5, "twice": 2, "double": 2, "triple": 3, "dozen": 12, "quarter": 0.25, "thrice": 3}
+WORD_RE = re.compile(r"\b(" + "|".join(WORDNUM) + r")\b", re.I)
+USE_WORDNUM = False
+
+
+def find_nums(q):
+    """[(value, start, end)] of digit numbers (and number words with --wordnums), in text order"""
+    out = [(fnum(m.group()), m.start(), m.end()) for m in NUM_RE.finditer(q)]
+    if USE_WORDNUM:
+        out += [(float(WORDNUM[m.group().lower()]), m.start(), m.end()) for m in WORD_RE.finditer(q)]
+    return sorted(out, key=lambda x: x[1])
+
+
 def same(a, b):
     return abs(a - b) <= 1e-6 * max(1.0, abs(a), abs(b))
 
@@ -82,8 +99,7 @@ def parse_example(x):
     """-> dict(question, qnums[(value, char_end)], steps[(op, Aset, Bset)], answer) or None.
     A/B sets: candidate sources as ('q', i) / ('r', j) / ('c', k) that hold the operand value."""
     q = x["question"]
-    qnums = [(fnum(m.group()), m.end()) for m in NUM_RE.finditer(q)]
-    qspans = [(m.start(), m.end()) for m in NUM_RE.finditer(q)]
+    fn = find_nums(q); qnums = [(v, e) for v, _, e in fn]; qspans = [(b, e) for _, b, e in fn]
     ans = fnum(x["answer"].split("####")[-1].strip().split()[0])
     res, steps, words = [], [], []
     ann = []
@@ -177,10 +193,10 @@ def augment(ex, rng, tries=6):
         for (s0, s1), v, (ov, _) in sorted(zip(ex["qspans"], newq, ex["qnums"]), reverse=True):
             if v != ov:
                 txt = txt[:s0] + (str(int(v)) if v.is_integer() else str(v)) + txt[s1:]
-        qn = [(fnum(m.group()), m.end()) for m in NUM_RE.finditer(txt)]
+        fn = find_nums(txt); qn = [(v, e) for v, _, e in fn]
         if len(qn) != len(newq):
             continue
-        return dict(ex, question=txt, qnums=qn, qspans=[(m.start(), m.end()) for m in NUM_RE.finditer(txt)], steps=steps, answer=res[-1])
+        return dict(ex, question=txt, qnums=qn, qspans=[(b, e) for _, b, e in fn], steps=steps, answer=res[-1])
     return ex
 
 
@@ -442,7 +458,10 @@ def main():
     ap.add_argument("--aug", type=float, default=0.0, help="fraction of training examples replaced by counterfactual number swaps")
     ap.add_argument("--pair", action="store_true", help="joint operand-pair choice from pair features (relational attention)")
     ap.add_argument("--bind-w", type=float, default=0.0, help="weight of the binding loss: result slot keys -> the question words it describes")
+    ap.add_argument("--wordnums", action="store_true", help="number words become question slots (X-LENS 12-27)")
     a = ap.parse_args()
+    global USE_WORDNUM
+    USE_WORDNUM = a.wordnums
     raw_tr, tr = load(a.train); raw_te, te = load(a.test)
     if a.extra:
         ex = [json.loads(l) for f in a.extra.split(",") for l in open(f)]

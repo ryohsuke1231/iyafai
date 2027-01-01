@@ -4,6 +4,7 @@ Full recompute per token (short demos only).
   python scripts/v9/core0_gen.py --ckpt artifacts/v9/core0_eng/model_only.pt --prompt "日本の首都は" --n 60
 """
 import argparse
+import json
 import os
 import sys
 
@@ -16,7 +17,8 @@ from core0 import Core0  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True); ap.add_argument("--prompt", action="append", required=True)
+    ap.add_argument("--ckpt", required=True); ap.add_argument("--prompt", action="append", default=[])
+    ap.add_argument("--prompts-file", default="", help="jsonl with 'input' per line (benchmarks)"); ap.add_argument("--out-jsonl", default="")
     ap.add_argument("--n", type=int, default=60); ap.add_argument("--temp", type=float, default=0.7)
     ap.add_argument("--top-p", type=float, default=0.9); ap.add_argument("--rep", type=float, default=1.2)
     ap.add_argument("--data", default="data/data/v9_qmix"); ap.add_argument("--tok", default=os.path.expanduser("~/hf/Qwen3.5-0.8B"))
@@ -44,7 +46,15 @@ def main():
         Eg = Engram4(meta=a.meta, table=a.table); Eg.cache = {}
         WP = (Eg.W.T @ np.load(a.proj).astype(np.float32)).astype(np.float32)
     allrep = []
+    if a.prompts_file:
+        a.prompt += [json.loads(l)["input"] for l in open(a.prompts_file)]
+    done = set()
+    if a.out_jsonl and os.path.exists(a.out_jsonl):
+        done = {json.loads(l)["input"] for l in open(a.out_jsonl)}
+    fo = open(a.out_jsonl, "a") if a.out_jsonl else None
     for p in a.prompt:
+        if p in done:
+            continue
         gs = []
         ids = tok.encode(f"<|im_start|>user\n{p}<|im_end|>\n<|im_start|>assistant\n" if a.chat else p)
         for _ in range(a.n):
@@ -75,6 +85,8 @@ def main():
         n0 = len(tok.encode(f"<|im_start|>user\n{p}<|im_end|>\n<|im_start|>assistant\n" if a.chat else p))
         gen = ids[n0:]; g4 = [tuple(gen[i:i + 4]) for i in range(len(gen) - 3)]
         rep4 = 1 - len(set(g4)) / max(len(g4), 1); allrep.append(rep4)
+        if fo:
+            fo.write(json.dumps({"input": p, "output": tok.decode(gen).replace("<|im_end|>", "").strip()}, ensure_ascii=False) + "\n"); fo.flush()
         print("=" * 60); print(f"[rep4 {rep4:.2f}" + (f" mean_g {np.mean(gs):.2f}]" if gs else "]")); print(tok.decode(ids), flush=True)
     print("MEAN_REP4", round(float(np.mean(allrep)), 3))
 

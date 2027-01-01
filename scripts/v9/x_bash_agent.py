@@ -291,24 +291,100 @@ def build_model(d, layers, copy=False):
             self.copy = copy                                   # X-COPY: p = g*softmax(head) + (1-g)*copy-attention over earlier chars
             if copy:
                 self.cq = nn.Linear(d, d); self.ck = nn.Linear(d, d); self.cg = nn.Linear(d, 1)
+            self.hspan = bool(os.environ.get("HSPAN"))   # hard span copy: once per span pick (start, end) in task/obs text
+            if self.hspan:
+                self.sg = nn.Linear(d, 1); self.sq = nn.Linear(d, d); self.sk = nn.Linear(d, d); self.eq = nn.Linear(2 * d, d); self.ek = nn.Linear(d, d)
+            if copy:
+                if os.environ.get("COPY_SPAN"):        # X-LENS 12-27: span pointer = continue (previous source + 1) or re-attend
+                    self.cc = nn.Linear(d, 1)
 
         def forward(self, x, s):
             T = x.shape[1]
             mask = torch.triu(torch.full((T, T), float("-inf"), device=x.device), 1)
             h = self.tf(self.emb(x) + self.src(s) + self.pos.weight[:T][None], mask=mask, is_causal=True)
-            hn = self.ln(h); lg = self.head(hn)
+            hn = self.ln(h); lg = self.head(hn); self._hn = hn
             if not self.copy:
                 return lg
             sc = self.cq(hn) @ self.ck(hn).transpose(1, 2) / hn.shape[-1] ** 0.5 + mask
+            allow = torch.isfinite(sc)                   # causal
+            if os.environ.get("COPY_NO_SELF"):           # do not re-copy the char just emitted (stutter: 'mkkkrir', 'testt')
+                allow = allow & ~torch.eye(T, dtype=torch.bool, device=x.device)[None]
             cf = os.environ.get("COPY_FROM")             # e.g. "0,3": copy only from task text / observations, not own calls/answers
             if cf:
-                ok = torch.isin(s, torch.tensor([int(v) for v in cf.split(",")], device=s.device))
-                sc = sc.masked_fill(~ok[:, None, :], float("-inf"))
-            a = torch.nan_to_num(sc.softmax(-1), nan=0.0)
+                allow = allow & torch.isin(s, torch.tensor([int(v) for v in cf.split(",")], device=s.device))[:, None, :]
+            # finite fill + zeroing empty rows (an all -inf row made NaN gradients with COPY_NO_SELF at t=0)
+            a = sc.masked_fill(~allow, -1e9).softmax(-1) * allow.any(-1, keepdim=True)
+            if hasattr(self, "cc"):
+                # a_t = c_t * shift(A_{t-1}) + (1 - c_t) * fresh_t : copying a span advances the pointer by one char,
+                # instead of re-finding the last char (char induction truncated 'k.dat'->'k.d' and re-anchored 'c'->'cdir')
+                cg_ = torch.sigmoid(self.cc(hn) - 1.0)[..., 0]           # [B,T]
+                rows = [a[:, 0]]
+                for t in range(1, T):
+                    sh = torch.cat([torch.zeros_like(rows[-1][:, :1]), rows[-1][:, :-1]], 1) * allow[:, t].float()
+                    rows.append(cg_[:, t:t + 1] * sh + (1 - cg_[:, t:t + 1]) * a[:, t])
+                a = torch.stack(rows, 1)
             pc = torch.zeros_like(lg).scatter_add_(2, x[:, None, :].expand(-1, T, -1), a)
             g = torch.sigmoid(self.cg(hn) + float(os.environ.get("COPY_GATE_BIAS", "2.0")))
             return (g * lg.softmax(-1) + (1 - g) * pc + 1e-9).log()
+        def span_logits(self, hn, s, t_idx, start_idx=None):
+            """hn [B,T,d], s [B,T] sources; at query positions t_idx [B,Q]: gate [B,Q], start logits [B,Q,T], end logits [B,Q,T]"""
+            B, T, _ = hn.shape
+            hq = hn.gather(1, t_idx[..., None].expand(-1, -1, hn.shape[-1]))
+            src_ok = (s == 0) | (s == 3)
+            pos = torch.arange(T, device=hn.device)
+            before = pos[None, None, :] <= t_idx[..., None]
+            ok = src_ok[:, None, :] & before
+            gl = self.sg(hq)[..., 0]
+            sl = (self.sq(hq) @ self.sk(hn).transpose(1, 2) / hn.shape[-1] ** .5).masked_fill(~ok, -1e9)
+            if start_idx is None:
+                start_idx = sl.argmax(-1)
+            hs = hn.gather(1, start_idx[..., None].expand(-1, -1, hn.shape[-1]))
+            el = (self.eq(torch.cat([hq, hs], -1)) @ self.ek(hn).transpose(1, 2) / hn.shape[-1] ** .5)
+            eok = ok & (pos[None, None, :] >= start_idx[..., None]) & (pos[None, None, :] < start_idx[..., None] + 48)
+            return gl, sl, el.masked_fill(~eok, -1e9)
     return AgentLM(d, layers)
+
+
+def span_step(model, st, temp=0.0):
+    """after a forward pass (model._hn set): with HSPAN, decide whether to copy a span now; returns the copied text or None"""
+    import torch
+    hn = model._hn; dev = hn.device; tq = torch.tensor([[hn.shape[1] - 1]], device=dev)
+    gl, sl, _ = model.span_logits(hn, st, tq)
+    if float(sl[0, 0].max()) < -1e8:
+        return None
+    pg = float(torch.sigmoid(gl[0, 0]))
+    if (torch.rand(()).item() >= pg) if temp > 0 else pg <= 0.5:
+        return None
+    a0 = int(torch.multinomial(torch.softmax(sl[0, 0] / temp, -1), 1)) if temp > 0 else int(sl[0, 0].argmax())
+    _, _, el = model.span_logits(hn, st, tq, torch.tensor([[a0]], device=dev))
+    b0 = int(torch.multinomial(torch.softmax(el[0, 0] / temp, -1), 1)) if temp > 0 else int(el[0, 0].argmax())
+    return a0, b0
+
+
+def span_labels(x, s, minlen=3):
+    """greedy longest copies of task/obs text inside the model's own segments.
+    -> list of (pred_pos, start, end, covered positions) ; pred_pos = position whose state predicts the span's first char"""
+    txt = "".join(chr(c) for c in x); out = []; j = 1
+    while j < len(x):
+        if s[j] not in (1, 2):
+            j += 1; continue
+        best = None; L = minlen
+        while j + L <= len(x) and all(s[k] == s[j] for k in range(j, j + L)):
+            sub = txt[j:j + L]; st = -1; q = j
+            while True:
+                q = txt.rfind(sub, 0, q)
+                if q < 0:
+                    break
+                if all(s[k] in (0, 3) for k in range(q, q + L)) and q + L <= j:
+                    st = q; break
+            if st < 0:
+                break
+            best = (st, st + L - 1, L); L += 1
+        if best:
+            out.append((j - 1, best[0], best[1], list(range(j, j + best[2])))); j += best[2]
+        else:
+            j += 1
+    return out
 
 
 def segs_to_tensors(segs, ctx):
@@ -333,6 +409,14 @@ def episode_loop(model, task, fs, dev, max_calls=12, max_chars=120, real_fs0=Non
             st = torch.tensor([s + [src] * len(out)], device=dev)
             with torch.no_grad():
                 logits = model(xt[:, -model.ctx:], st[:, -model.ctx:])[0, -1]
+                sp = span_step(model, st[:, -model.ctx:]) if getattr(model, "hspan", False) and k > 0 else None
+                if sp:
+                    if True:
+                        a0, b0 = sp; seg = "".join(chr(int(v)) for v in xt[0, -model.ctx:][a0:b0 + 1])
+                        out += seg
+                        if (src == 2 and "\n" in seg) or len(out) >= max_chars:
+                            out = out[:out.index("\n") + 1] if "\n" in out else out; break
+                        continue
             c = chr(int(logits.argmax()))
             if k == 0:
                 src = 2 if c == CALL else 1
@@ -355,6 +439,47 @@ def episode_loop(model, task, fs, dev, max_calls=12, max_chars=120, real_fs0=Non
     return "", cmds
 
 
+def agent_loss(model, xs, ss, dev):
+    """teacher-forced loss on the model's own segments (char CE; with HSPAN also span gate/start/end)"""
+    import torch
+    import torch.nn.functional as F
+    B = len(xs)
+    T = max(len(x) for x in xs)
+    X = torch.zeros(B, T, dtype=torch.long); S = torch.zeros(B, T, dtype=torch.long); M = torch.zeros(B, T)
+    for i, (x, s) in enumerate(zip(xs, ss)):
+        X[i, :len(x)] = torch.tensor(x); S[i, :len(s)] = torch.tensor(s)
+        M[i, :len(s)] = torch.tensor([1.0 if v in (1, 2) else 0.0 for v in s])
+    X, S, M = X.to(dev), S.to(dev), M.to(dev)
+    if getattr(model, "hspan", False):
+        # hard span copy: span starts get gate=1 + start/end pointers; chars inside spans are not predicted; other own chars gate=0
+        labs = [span_labels(x, s_) for x, s_ in zip(xs, ss)]
+        for i, lb in enumerate(labs):
+            for _, _, _, cov in lb:
+                for k in cov[1:]:
+                    M[i, k] = 0.0
+                M[i, cov[0]] = 0.0
+        logits = model(X, S); hn = model._hn
+        loss = (F.cross_entropy(logits[:, :-1].reshape(-1, 128), X[:, 1:].reshape(-1), reduction="none") * M[:, 1:].reshape(-1)).sum() / M[:, 1:].sum().clamp(min=1)
+        G = torch.zeros(B, T, device=dev); GM = torch.zeros(B, T, device=dev)
+        GM[:, :-1] = (M[:, 1:] > 0).float()
+        Q = max(1, max(len(lb) for lb in labs)); qi = torch.zeros(B, Q, dtype=torch.long); qs = torch.zeros_like(qi); qe = torch.zeros_like(qi); qm = torch.zeros(B, Q)
+        for i, lb in enumerate(labs):
+            for k, (pp, st, en, _) in enumerate(lb):
+                qi[i, k], qs[i, k], qe[i, k], qm[i, k] = pp, st, en, 1.0; G[i, pp] = 1.0; GM[i, pp] = 1.0
+        qi, qs, qe, qm = qi.to(dev), qs.to(dev), qe.to(dev), qm.to(dev)
+        gl_all = model.sg(hn)[..., 0]
+        lg_ = (F.binary_cross_entropy_with_logits(gl_all, G, reduction="none") * GM).sum() / GM.sum().clamp(min=1)
+        _, sl, el = model.span_logits(hn, S, qi, qs)
+        ls_ = (F.cross_entropy(sl.flatten(0, 1), qs.flatten(), reduction="none") * qm.flatten()).sum() / qm.sum().clamp(min=1)
+        le_ = (F.cross_entropy(el.flatten(0, 1), qe.flatten(), reduction="none") * qm.flatten()).sum() / qm.sum().clamp(min=1)
+        loss = loss + lg_ + ls_ + le_
+    else:
+        logits = model(X[:, :-1], S[:, :-1])
+        # target token's source decides whether it is the model's to predict
+        loss = (F.cross_entropy(logits.reshape(-1, 128), X[:, 1:].reshape(-1), reduction="none") * M[:, 1:].reshape(-1)).sum() / M[:, 1:].sum()
+    return loss
+
+
 def train(a):
     global RAND_NAMES
     RAND_NAMES = a.rand_names
@@ -375,15 +500,7 @@ def train(a):
         for _ in range(a.batch):
             task, fs, cmds, ans, _ = make_task(rng)
             x, s = segs_to_tensors(render_episode(task, fs, cmds, ans), model.ctx); xs.append(x); ss.append(s)
-        T = max(len(x) for x in xs)
-        X = torch.zeros(a.batch, T, dtype=torch.long); S = torch.zeros(a.batch, T, dtype=torch.long); M = torch.zeros(a.batch, T)
-        for i, (x, s) in enumerate(zip(xs, ss)):
-            X[i, :len(x)] = torch.tensor(x); S[i, :len(s)] = torch.tensor(s)
-            M[i, :len(s)] = torch.tensor([1.0 if v in (1, 2) else 0.0 for v in s])
-        X, S, M = X.to(dev), S.to(dev), M.to(dev)
-        logits = model(X[:, :-1], S[:, :-1])
-        # target token's source decides whether it is the model's to predict
-        loss = (F.cross_entropy(logits.reshape(-1, 128), X[:, 1:].reshape(-1), reduction="none") * M[:, 1:].reshape(-1)).sum() / M[:, 1:].sum()
+        loss = agent_loss(model, xs, ss, dev)
         opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); opt.step(); sched.step()
         if step % 200 == 0:
             print(f"step {step} loss {loss.item():.4f} {(time.time() - t0) / step:.3f}s/step", flush=True)
